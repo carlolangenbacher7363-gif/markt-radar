@@ -343,6 +343,33 @@ def deutsche_meldungen(name):
             "stimmrechte": pflichtmeldungen.stimmrechte(name, tage=365)}
 
 
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False, max_entries=5000)
+def _uebersetzen_paket(texte):
+    """Übersetzt mehrere Texte auf einmal ins Deutsche (kostenloser Google-Übersetzer).
+    Klappt es nicht, kommen die Originaltexte zurück."""
+    try:
+        antwort = requests.post("https://translate.googleapis.com/translate_a/single",
+                                params={"client": "gtx", "sl": "auto", "tl": "de", "dt": "t"},
+                                data={"q": "\n".join(texte)}, timeout=15)
+        antwort.raise_for_status()
+        ergebnis = "".join(teil[0] for teil in antwort.json()[0] if teil and teil[0]).split("\n")
+        if len(ergebnis) == len(texte):
+            return [e.strip() or t for e, t in zip(ergebnis, texte)]
+    except Exception:
+        pass
+    return list(texte)
+
+
+def auf_deutsch(texte):
+    """Übersetzt nur englische Texte; deutsche bleiben, wie sie sind. Gibt (text, wurde_uebersetzt) zurück."""
+    englisch = [t for t in dict.fromkeys(texte) if t and not _UMLAUTE.search(t)]
+    uebersetzt = {}
+    for i in range(0, len(englisch), 25):  # in Paketen, damit die Anfrage nicht zu groß wird
+        paket = englisch[i:i + 25]
+        uebersetzt.update(zip(paket, _uebersetzen_paket(tuple(paket))))
+    return [(uebersetzt.get(t, t), uebersetzt.get(t, t) != t) for t in texte]
+
+
 def _google_news(suche, deutsch, anzahl=12):
     """Schlagzeilen von Google News, ohne Clickbait-Verlage, neueste zuerst."""
     basis = einstellungen.GOOGLE_DE if deutsch else einstellungen.GOOGLE_EN
@@ -472,14 +499,16 @@ _EINSCHAETZUNG = re.compile(
 # ---------------------------------------------------------------------
 def nachrichten_liste(eintraege, mit_stufe=False):
     teile = []
-    for n in eintraege:
+    titel_de = auf_deutsch([n["titel"] for n in eintraege])
+    for n, (titel, uebersetzt) in zip(eintraege, titel_de):
         punkt = ""
         if mit_stufe:
             farbe = NEGATIV if n["stufe"] == 3 else "#D97706"
             punkt = f'<span class="punkt" style="background:{farbe}"></span>'
-        meta = _meta_text(n)
-        teile.append(f'<div class="zeile">{punkt}<a href="{html.escape(n["link"])}" target="_blank">'
-                     f'{html.escape(n["titel"])}</a><div class="meta">{html.escape(meta)}</div></div>')
+        meta = _meta_text(n) + (" · übersetzt" if uebersetzt else "")
+        teile.append(f'<div class="zeile">{punkt}<a href="{html.escape(n["link"])}" target="_blank"'
+                     f' title="{html.escape(n["titel"])}">{html.escape(titel)}</a>'
+                     f'<div class="meta">{html.escape(meta)}</div></div>')
     st.markdown("".join(teile), unsafe_allow_html=True)
 
 
@@ -523,7 +552,7 @@ def kurz_analyse(kuerzel, name):
 
 @st.dialog("Was Analysten sagen", width="large")
 def analysten_dialog(titel):
-    st.markdown(f"**{html.escape(titel)}**")
+    st.markdown(f"**{html.escape(auf_deutsch([titel])[0][0])}**")
     firmen = firmen_in_titel(titel)
     if firmen:
         st.markdown("##### Einschätzungen zu den genannten Firmen")
@@ -544,12 +573,14 @@ def analysten_dialog(titel):
 
 def nachrichten_mit_knopf(eintraege, schluessel):
     """Nachrichtenliste, bei der neben jeder Meldung ein Analysten-Knopf steht."""
-    for i, n in enumerate(eintraege):
+    titel_de = auf_deutsch([n["titel"] for n in eintraege])
+    for i, (n, (titel, uebersetzt)) in enumerate(zip(eintraege, titel_de)):
         text, knopf = st.columns([5, 1], vertical_alignment="center")
         farbe = NEGATIV if n.get("stufe") == 3 else "#D97706"
         text.markdown(f'<div class="zeile-k"><span class="punkt" style="background:{farbe}"></span>'
-                      f'<a href="{html.escape(n["link"])}" target="_blank">{html.escape(n["titel"])}</a>'
-                      f'<div class="meta">{html.escape(_meta_text(n))}</div></div>', unsafe_allow_html=True)
+                      f'<a href="{html.escape(n["link"])}" target="_blank" title="{html.escape(n["titel"])}">'
+                      f'{html.escape(titel)}</a><div class="meta">{html.escape(_meta_text(n))}'
+                      f'{" · übersetzt" if uebersetzt else ""}</div></div>', unsafe_allow_html=True)
         if knopf.button("Analysten", key=f"{schluessel}_{i}", icon=":material/insights:", type="tertiary"):
             analysten_dialog(n["titel"])
 
@@ -703,8 +734,9 @@ def das_wichtigste(info, a, kurs, aenderung, waehrung):
         f'<div><div class="k-label">{label}</div><div class="k-wert">{html.escape(wert)}</div>{zusatz}</div>'
         for label, wert, zusatz in felder) + "</div>", unsafe_allow_html=True)
     if info.get("longBusinessSummary"):
-        with st.expander("Was macht die Firma? (Beschreibung von Yahoo, englisch)"):
-            st.write(info["longBusinessSummary"])
+        with st.expander("Was macht die Firma?"):
+            st.write(auf_deutsch([" ".join(info["longBusinessSummary"].split())])[0][0])
+            st.caption("Automatisch übersetzt")
             if info.get("website"):
                 st.caption(info["website"])
 
@@ -958,10 +990,12 @@ def seite_ueberblick():
         daten, hinweis = archiv_laden()
         eintraege = (daten or {}).get("eintraege", [])[-4:]
         if eintraege:
+            eintraege = list(reversed(eintraege))
+            titel_de = auf_deutsch([e["titel"] for e in eintraege])
             st.markdown("".join(
-                f'<div class="zeile">{html.escape(e["titel"])}<div class="meta">'
+                f'<div class="zeile">{html.escape(t)}<div class="meta">'
                 f'{ARTEN.get(e["art"], e["art"])} · {datetime.fromtimestamp(e["zeit"]):%d.%m. %H:%M}</div></div>'
-                for e in reversed(eintraege)), unsafe_allow_html=True)
+                for e, (t, _) in zip(eintraege, titel_de)), unsafe_allow_html=True)
         else:
             st.caption(hinweis or "Noch nichts archiviert")
 
