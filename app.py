@@ -11,6 +11,7 @@
 #   Archiv     – alle Telegram-Nachrichten zum Nachlesen
 #  Nur Fakten, keine Kauf- oder Verkaufsempfehlungen.
 # =====================================================================
+import hashlib
 import hmac
 import html
 import os
@@ -118,6 +119,11 @@ def anmelden():
         st.stop()
     if st.session_state.get("angemeldet"):
         return
+    # Persönlicher Direkt-Link: ...streamlit.app/?zugang=XYZ meldet ohne Passwort an
+    zugang = st.query_params.get("zugang", "")
+    if zugang and hmac.compare_digest(zugang, zugangs_schluessel()):
+        st.session_state["angemeldet"] = True
+        return
     _, mitte, _ = st.columns([1, 2, 1])
     mitte.title("Markt-Radar")
     with mitte.form("anmeldung"):
@@ -128,6 +134,24 @@ def anmelden():
                 st.rerun()
             st.error("Passwort falsch")
     st.stop()
+
+
+def zugangs_schluessel():
+    """Aus dem Passwort abgeleiteter Code für den Direkt-Link (das Passwort selbst steht nie im Link)."""
+    return hashlib.sha256(("markt-radar|" + geheim("APP_PASSWORT")).encode()).hexdigest()[:20]
+
+
+def direkt_link():
+    """Zeigt den persönlichen Link, mit dem sich die App ohne Passwort öffnet."""
+    try:
+        basis = st.context.url.split("?")[0].rstrip("/")
+        basis = basis.rsplit("/", 1)[0] if basis.count("/") > 2 else basis  # Seitenname abschneiden
+    except Exception:
+        basis = "https://DEINE-ADRESSE.streamlit.app"
+    with st.expander("Ohne Passwort öffnen: dein persönlicher Direkt-Link"):
+        st.write("Diesen Link als Lesezeichen speichern oder auf dem Handy zum Startbildschirm hinzufügen. "
+                 "Dann öffnet sich die App sofort, ohne Passwort. **Gib den Link niemandem weiter.**")
+        st.code(f"{basis}/?zugang={zugangs_schluessel()}", language=None)
 
 
 def stand(quelle, zeit=None):
@@ -869,6 +893,8 @@ def etf_ansicht(kuerzel, info, name):
 # ---------------------------------------------------------------------
 def seite_ueberblick():
     st.title(f"Überblick, {datetime.now():%d.%m.%Y}")
+    if not st.query_params.get("zugang"):  # mit Passwort angemeldet -> Direkt-Link anbieten
+        direkt_link()
 
     with st.form("schnellsuche", border=False):
         feld, knopf = st.columns([5, 1], vertical_alignment="bottom")
