@@ -36,6 +36,7 @@ import archiv  # noqa: E402
 import bewertung  # noqa: E402
 import einstellungen  # noqa: E402
 import pflichtmeldungen  # noqa: E402
+import uebersetzer  # noqa: E402
 
 st.set_page_config(page_title="Markt-Radar", page_icon=":material/monitoring:", layout="wide")
 
@@ -345,29 +346,12 @@ def deutsche_meldungen(name):
 
 @st.cache_data(ttl=7 * 24 * 3600, show_spinner=False, max_entries=5000)
 def _uebersetzen_paket(texte):
-    """Übersetzt mehrere Texte auf einmal ins Deutsche (kostenloser Google-Übersetzer).
-    Klappt es nicht, kommen die Originaltexte zurück."""
-    try:
-        antwort = requests.post("https://translate.googleapis.com/translate_a/single",
-                                params={"client": "gtx", "sl": "auto", "tl": "de", "dt": "t"},
-                                data={"q": "\n".join(texte)}, timeout=15)
-        antwort.raise_for_status()
-        ergebnis = "".join(teil[0] for teil in antwort.json()[0] if teil and teil[0]).split("\n")
-        if len(ergebnis) == len(texte):
-            return [e.strip() or t for e, t in zip(ergebnis, texte)]
-    except Exception:
-        pass
-    return list(texte)
+    return uebersetzer.paket_uebersetzen(texte)
 
 
 def auf_deutsch(texte):
-    """Übersetzt nur englische Texte; deutsche bleiben, wie sie sind. Gibt (text, wurde_uebersetzt) zurück."""
-    englisch = [t for t in dict.fromkeys(texte) if t and not _UMLAUTE.search(t)]
-    uebersetzt = {}
-    for i in range(0, len(englisch), 25):  # in Paketen, damit die Anfrage nicht zu groß wird
-        paket = englisch[i:i + 25]
-        uebersetzt.update(zip(paket, _uebersetzen_paket(tuple(paket))))
-    return [(uebersetzt.get(t, t), uebersetzt.get(t, t) != t) for t in texte]
+    """Übersetzt englische Texte ins Deutsche: [(text, wurde_uebersetzt), ...] (siehe uebersetzer.py)."""
+    return uebersetzer.auf_deutsch(texte, _uebersetzen_paket)
 
 
 def _google_news(suche, deutsch, anzahl=12):
@@ -735,7 +719,7 @@ def das_wichtigste(info, a, kurs, aenderung, waehrung):
         for label, wert, zusatz in felder) + "</div>", unsafe_allow_html=True)
     if info.get("longBusinessSummary"):
         with st.expander("Was macht die Firma?"):
-            st.write(auf_deutsch([" ".join(info["longBusinessSummary"].split())])[0][0])
+            st.write(auf_deutsch([info["longBusinessSummary"]])[0][0])
             st.caption("Automatisch übersetzt")
             if info.get("website"):
                 st.caption(info["website"])

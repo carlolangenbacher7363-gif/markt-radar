@@ -27,6 +27,7 @@ import markt
 import quellen
 import speicher
 import telegram_bot
+import uebersetzer
 
 # Bei GitHub sind die Protokolle ÖFFENTLICH lesbar. Dort schreiben wir deshalb
 # keine Inhalte (Schlagzeilen, Watchlist) ins Protokoll, nur Zahlen.
@@ -45,9 +46,12 @@ def jetzt_text():
 def alarm_senden(meldung, ereignis, punkte, gruende):
     quellen_liste = ereignis["quellen"].split("|")
     t = telegram_bot.text_sicher
+    titel_de, uebersetzt = uebersetzer.auf_deutsch([meldung["titel"]])[0]
+    # Englische Meldungen kommen auf Deutsch, das Original steht klein darunter
+    original = f"\n<i>Original: {t(meldung['titel'])}</i>" if uebersetzt else ""
     nachricht = (
         f"🔴 <b>MARKT-ALARM</b>\n\n"
-        f"<b>{t(meldung['titel'])}</b>\n\n"
+        f"<b>{t(titel_de)}</b>{original}\n\n"
         f"Quellen ({len(quellen_liste)}): {t(', '.join(quellen_liste[:6]))}\n"
         f"Warum wichtig: {t(', '.join(gruende))} (= {punkte:.0f} Punkte)\n"
         f"<a href=\"{t(meldung['link'])}\">Zur Meldung</a>"
@@ -61,7 +65,7 @@ def alarm_senden(meldung, ereignis, punkte, gruende):
         print(f"   Gründe:  {', '.join(gruende)}  (= {punkte:.0f} Punkte)")
         print(f"   {meldung['link']}")
         print("=" * 70 + "\n")
-    telegram_bot.senden(nachricht, art="alarm", titel=meldung["titel"])
+    telegram_bot.senden(nachricht, art="alarm", titel=titel_de)
 
 
 # ---------------------------------------------------------------------

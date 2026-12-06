@@ -23,6 +23,7 @@ import einstellungen
 import markt
 import speicher
 import telegram_bot
+import uebersetzer
 
 WOCHENTAGE_LANG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 
@@ -62,14 +63,15 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
     zeilen = [fett("Wichtigste Nachrichten (24 Std.)")]
     if not news:
         zeilen.append(e("Keine wichtigen Ereignisse."))
-    for n in news:
+    titel_de = uebersetzer.auf_deutsch([n["titel"] for n in news])  # englische Meldungen auf Deutsch
+    for n, (titel, _) in zip(news, titel_de):
         symbol = "🔴" if n["stufe"] == 3 else "🟡"
         anzahl = len(n["quellen"].split("|"))
         quellen_text = n["quelle"] + (f" +{anzahl - 1}" if anzahl > 1 else "")
         if html:
-            zeilen.append(f"{symbol} <a href=\"{e(n['link'])}\">{e(n['titel'])}</a> <i>({e(quellen_text)})</i>")
+            zeilen.append(f"{symbol} <a href=\"{e(n['link'])}\">{e(titel)}</a> <i>({e(quellen_text)})</i>")
         else:
-            zeilen.append(f"{symbol} {n['titel']} ({quellen_text})")
+            zeilen.append(f"{symbol} {titel} ({quellen_text})")
     abschnitte.append("\n".join(zeilen))
 
     # 3. Watchlist: nur das NEUE seit dem letzten Bericht
