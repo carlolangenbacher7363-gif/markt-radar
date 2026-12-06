@@ -111,8 +111,15 @@ def geheim(name, standard=""):
     return os.getenv(name, standard).strip()
 
 
+# Passwortabfrage an/aus. Aus = jeder mit der Adresse kann die Seite öffnen (auf Wunsch so eingestellt).
+PASSWORT_NOETIG = False
+
+
 def anmelden():
     """Einfache Passwort-Abfrage, damit nur du die Plattform siehst."""
+    if not PASSWORT_NOETIG:
+        st.session_state["angemeldet"] = True
+        return
     passwort = geheim("APP_PASSWORT")
     if not passwort:
         st.error("Kein Passwort eingerichtet. Bitte APP_PASSWORT in den Streamlit-Secrets eintragen (siehe README).")
@@ -893,7 +900,7 @@ def etf_ansicht(kuerzel, info, name):
 # ---------------------------------------------------------------------
 def seite_ueberblick():
     st.title(f"Überblick, {datetime.now():%d.%m.%Y}")
-    if not st.query_params.get("zugang"):  # mit Passwort angemeldet -> Direkt-Link anbieten
+    if PASSWORT_NOETIG and not st.query_params.get("zugang"):  # mit Passwort angemeldet -> Direkt-Link anbieten
         direkt_link()
 
     with st.form("schnellsuche", border=False):
