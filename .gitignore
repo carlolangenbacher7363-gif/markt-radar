@@ -1,0 +1,9 @@
+# Geheime Schlüssel – niemals hochladen!
+.env
+# Datenbank und Python-Umgebung
+radar.db
+.venv/
+__pycache__/
+
+# Deine echte Watchlist bleibt privat (bei GitHub steht sie im Secret WATCHLIST)
+watchlist.txt

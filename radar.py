@@ -1,0 +1,237 @@
+# =====================================================================
+#  MARKT-RADAR – Hauptprogramm
+#
+#  Starten:            python radar.py          (läuft dauerhaft)
+#  Nur einmal testen:  python radar.py --test   (zeigt die wichtigsten
+#                      aktuellen Meldungen, speichert nichts, sendet nichts)
+#  Ein Durchlauf:      python radar.py --einmal (so läuft es bei GitHub)
+#
+#  Ablauf alle paar Minuten:
+#   1. Nachrichten aus allen Quellen holen
+#   2. Neue Meldungen bewerten (Punkte -> Stufe 1/2/3)
+#   3. Gleiche Ereignisse zusammenfassen (Duplikate)
+#   4. Bei Stufe 3: sofort Alarm (Telegram, sonst Terminal)
+#   5. DAX / S&P 500 / Nasdaq auf starke Bewegungen prüfen
+#   6. Mo–Fr morgens: Tagesbericht verschicken (siehe bericht.py)
+# =====================================================================
+import sys
+import time
+from datetime import datetime
+
+import bericht
+import bewertung
+import einstellungen
+import markt
+import quellen
+import speicher
+import telegram_bot
+
+# Damit Umlaute und Symbole im Windows-Terminal richtig angezeigt werden
+sys.stdout.reconfigure(encoding="utf-8")
+
+EIN_TAG = 24 * 3600
+
+
+def jetzt_text():
+    return datetime.now().strftime("%H:%M")
+
+
+# ---------------------------------------------------------------------
+#  Alarm verschicken
+# ---------------------------------------------------------------------
+def alarm_senden(meldung, ereignis, punkte, gruende):
+    quellen_liste = ereignis["quellen"].split("|")
+    t = telegram_bot.text_sicher
+    nachricht = (
+        f"🔴 <b>MARKT-ALARM</b>\n\n"
+        f"<b>{t(meldung['titel'])}</b>\n\n"
+        f"Quellen ({len(quellen_liste)}): {t(', '.join(quellen_liste[:6]))}\n"
+        f"Warum wichtig: {t(', '.join(gruende))} (= {punkte:.0f} Punkte)\n"
+        f"<a href=\"{t(meldung['link'])}\">Zur Meldung</a>"
+    )
+    print("\n" + "=" * 70)
+    print(f"🔴 ALARM [{jetzt_text()}]  {meldung['titel']}")
+    print(f"   Quellen: {', '.join(quellen_liste)}")
+    print(f"   Gründe:  {', '.join(gruende)}  (= {punkte:.0f} Punkte)")
+    print(f"   {meldung['link']}")
+    print("=" * 70 + "\n")
+    telegram_bot.senden(nachricht)
+
+
+# ---------------------------------------------------------------------
+#  Ein Durchlauf: Nachrichten holen, bewerten, speichern, alarmieren
+# ---------------------------------------------------------------------
+def nachrichten_durchlauf(db, alarme_erlaubt=True):
+    meldungen = quellen.alle_quellen_abrufen()
+    watchlist = bewertung._watchlist_muster()
+    bekannte_titel = speicher.titel_der_letzten_stunden(db)  # {ereignis_id: [titel, ...]}
+    neu = 0
+
+    # Älteste zuerst, damit die erste Meldung eines Ereignisses dessen Titel wird
+    for m in sorted(meldungen, key=lambda x: x["zeit"]):
+        if time.time() - m["zeit"] > EIN_TAG:
+            continue  # älter als 24 Stunden -> uninteressant
+        if speicher.ist_bekannt(db, m["id"]):
+            continue
+        neu += 1
+
+        # 1) Gehört die Meldung zu einem schon bekannten Ereignis?
+        ereignis_id = None
+        for eid, titel_liste in bekannte_titel.items():
+            if any(bewertung.gleiches_ereignis(m["titel"], alt) for alt in titel_liste):
+                ereignis_id = eid
+                break
+        if ereignis_id is None:
+            ereignis_id = speicher.ereignis_anlegen(db, m["titel"], m["zeit"], m["quelle"])
+        bekannte_titel.setdefault(ereignis_id, []).append(m["titel"])
+
+        # 2) Punkte: beste Einzelbewertung des Ereignisses + Bonus für mehrere seriöse Quellen
+        speicher.quelle_zum_ereignis(db, ereignis_id, m["quelle"])
+        grund, gruende = bewertung.grundpunkte(m, watchlist)
+        speicher.ereignis_punkte_merken(db, ereignis_id, grund)
+        ereignis = speicher.ereignis_lesen(db, ereignis_id)
+        serioese = [q for q in ereignis["quellen"].split("|") if bewertung.ist_serioes(q)]
+        bonus = bewertung.bonus_mehrere_quellen(len(serioese))
+        punkte = max(grund, ereignis["beste_punkte"]) + bonus
+        if bonus:
+            gruende = gruende + [f"{len(serioese)} seriöse Quellen +{bonus:g}"]
+        m["punkte"] = punkte
+        m["stufe"] = bewertung.stufe(punkte, hat_serioese_quelle=bool(serioese))
+        m["gruende"] = ", ".join(gruende)
+        speicher.meldung_speichern(db, m, ereignis_id)
+
+        # 3) Alarm? Nur einmal pro Ereignis und nur für frische Meldungen
+        frisch = time.time() - ereignis["erste_zeit"] < einstellungen.ALARM_MAX_ALTER_STUNDEN * 3600
+        if (alarme_erlaubt and m["stufe"] == 3 and frisch
+                and not speicher.alarm_schon_gesendet(db, ereignis_id)):
+            alarm_senden(m, ereignis, punkte, gruende)
+            speicher.alarm_merken(db, ereignis_id)
+        elif alarme_erlaubt and m["stufe"] == 2:
+            print(f"  [{jetzt_text()}] Stufe 2 ({punkte:.0f} P.): {m['titel']}  – {m['quelle']}")
+
+    db.commit()
+    return len(meldungen), neu
+
+
+# ---------------------------------------------------------------------
+#  Index-Alarm (DAX, S&P 500, Nasdaq)
+# ---------------------------------------------------------------------
+def index_durchlauf(db):
+    for kuerzel, name, prozent, datum in markt.tagesbewegungen():
+        # Alle Schwellen, die heute neu überschritten wurden (z. B. 2 % und 3 %)
+        neue = [s for s in einstellungen.INDEX_SCHWELLEN_PROZENT
+                if abs(prozent) >= s and not speicher.merker_gesetzt(db, f"index:{kuerzel}:{datum}:{s}")]
+        if not neue:
+            continue
+        for s in neue:
+            speicher.merker_setzen(db, f"index:{kuerzel}:{datum}:{s}")
+        richtung = "📈 steigt" if prozent > 0 else "📉 fällt"
+        text = f"{richtung}: {name} {prozent:+.1f} % heute"
+        print(f"\n🔴 INDEX-ALARM [{jetzt_text()}]  {text}\n")
+        telegram_bot.senden(f"🔴 <b>INDEX-ALARM</b>\n\n{telegram_bot.text_sicher(text)}")
+    db.commit()
+
+
+# ---------------------------------------------------------------------
+#  Testmodus: zeigt, was gerade wie bewertet würde
+# ---------------------------------------------------------------------
+def testlauf():
+    print("Testlauf: hole aktuelle Nachrichten (es wird nichts gespeichert oder gesendet) ...\n")
+    db = speicher.verbinden(":memory:")
+    gesamt, _ = nachrichten_durchlauf(db, alarme_erlaubt=False)
+    zeilen = db.execute("""
+        SELECT m.titel, m.quelle, m.punkte, m.stufe, m.gruende
+        FROM meldungen m
+        JOIN (SELECT ereignis_id, MAX(punkte) AS p FROM meldungen GROUP BY ereignis_id) beste
+          ON beste.ereignis_id = m.ereignis_id AND beste.p = m.punkte
+        GROUP BY m.ereignis_id
+        ORDER BY m.punkte DESC LIMIT 30
+    """).fetchall()
+    print(f"{gesamt} Meldungen geholt. Die 30 wichtigsten Ereignisse der letzten 24 Std.:\n")
+    for z in zeilen:
+        symbol = {3: "🔴", 2: "🟡", 1: "⚪"}[z["stufe"]]
+        print(f"{symbol} {z['punkte']:4.1f}  {z['titel'][:95]}")
+        print(f"         {z['quelle']} | {z['gruende']}")
+    print("\n🔴 = würde Sofort-Alarm auslösen, 🟡 = käme in den Tagesbericht")
+
+
+# ---------------------------------------------------------------------
+#  Dauerbetrieb
+# ---------------------------------------------------------------------
+def dauerbetrieb():
+    db = speicher.verbinden()
+    print("Markt-Radar gestartet. Beenden mit Strg+C.")
+    print("Telegram:", "eingerichtet ✅" if telegram_bot.ist_eingerichtet()
+          else "noch nicht eingerichtet – Alarme erscheinen nur hier im Terminal")
+
+    if speicher.ist_leer(db):
+        # Beim allerersten Start alles nur einlesen, sonst gäbe es eine Alarm-Flut
+        print("Erster Start: lese die letzten 24 Std. ein (ohne Alarme) ...")
+        gesamt, neu = nachrichten_durchlauf(db, alarme_erlaubt=False)
+        print(f"Fertig: {neu} Meldungen gespeichert. Ab jetzt wird nur Neues gemeldet.\n")
+
+    letzter_index_check = 0
+    durchlaeufe = 0
+    while True:
+        try:
+            gesamt, neu = nachrichten_durchlauf(db)
+            print(f"[{jetzt_text()}] geprüft: {gesamt} Meldungen, davon {neu} neu")
+
+            if time.time() - letzter_index_check > 15 * 60:  # Indizes alle 15 Minuten
+                index_durchlauf(db)
+                letzter_index_check = time.time()
+
+            if bericht.ist_berichtszeit(db):  # Mo–Fr ab 07:30, einmal am Tag
+                bericht.bericht_merken(db)    # zuerst merken, damit er nie doppelt kommt
+                print(f"\n[{jetzt_text()}] Erstelle Tagesbericht ...\n")
+                bericht.senden(db)
+
+            durchlaeufe += 1
+            if durchlaeufe % 200 == 0:  # ab und zu alte Daten löschen
+                speicher.aufraeumen(db)
+                db.commit()
+        except Exception as fehler:
+            # Ein Fehler soll nie das ganze Programm beenden
+            print(f"  ! Fehler im Durchlauf: {fehler!r} – versuche es beim nächsten Mal wieder")
+
+        time.sleep(einstellungen.ABRUF_ALLE_MINUTEN * 60)
+
+
+# ---------------------------------------------------------------------
+#  Einmal-Durchlauf: für GitHub Actions (wird dort alle 5 Minuten gestartet)
+# ---------------------------------------------------------------------
+def einmal():
+    db = speicher.verbinden()
+    if speicher.ist_leer(db):
+        # Keine Datenbank vom letzten Lauf -> erst einlesen, sonst gäbe es eine Alarm-Flut
+        gesamt, neu = nachrichten_durchlauf(db, alarme_erlaubt=False)
+        print(f"Erster Lauf: {neu} Meldungen eingelesen (ohne Alarme).")
+    else:
+        gesamt, neu = nachrichten_durchlauf(db)
+        print(f"[{jetzt_text()}] geprüft: {gesamt} Meldungen, davon {neu} neu")
+
+    # Indizes: höchstens alle 15 Minuten
+    if not speicher.merker_gesetzt(db, f"indexcheck:{int(time.time() // 900)}"):
+        speicher.merker_setzen(db, f"indexcheck:{int(time.time() // 900)}")
+        index_durchlauf(db)
+
+    if bericht.ist_berichtszeit(db):
+        bericht.bericht_merken(db)
+        print("Erstelle Tagesbericht ...")
+        bericht.senden(db)
+
+    speicher.aufraeumen(db)
+    db.commit()
+    db.execute("VACUUM")  # Datei klein halten (wird bei GitHub zwischengespeichert)
+
+
+if __name__ == "__main__":
+    if "--test" in sys.argv:
+        testlauf()
+    elif "--einmal" in sys.argv:
+        einmal()
+    else:
+        try:
+            dauerbetrieb()
+        except KeyboardInterrupt:
+            print("\nBeendet.")

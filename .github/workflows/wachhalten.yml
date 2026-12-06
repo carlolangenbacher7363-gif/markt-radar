@@ -1,0 +1,26 @@
+# =====================================================================
+#  GitHub schaltet Zeitpläne in öffentlichen Projekten ab, wenn 60 Tage
+#  lang nichts passiert. Dieser kleine Lauf macht einmal im Monat einen
+#  leeren Eintrag (Commit), damit der Markt-Radar nie einschläft.
+# =====================================================================
+name: Wachhalten
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"      # am 1. jedes Monats
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  wachhalten:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leeren Commit erstellen
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "Wachhalten: Zeitplan aktiv halten"
+          git push

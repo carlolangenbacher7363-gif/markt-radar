@@ -1,0 +1,57 @@
+# =====================================================================
+#  GitHub Actions: startet den Markt-Radar alle 5 Minuten auf GitHubs
+#  Servern – kostenlos, auch wenn dein PC aus ist.
+#  (GitHub startet geplante Läufe manchmal einige Minuten später.)
+# =====================================================================
+name: Markt-Radar
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"    # alle 5 Minuten
+  workflow_dispatch:          # erlaubt den Start per Knopfdruck auf github.com
+
+# Nie zwei Läufe gleichzeitig (sonst würde die Datenbank durcheinanderkommen)
+concurrency:
+  group: markt-radar
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Berlin                      # deutsche Uhrzeit für den Bericht um 07:30
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      WATCHLIST: ${{ secrets.WATCHLIST }}
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Bibliotheken installieren
+        run: pip install -r requirements.txt
+
+      # Die Datenbank (was wurde schon gemeldet?) vom letzten Lauf zurückholen
+      - name: Datenbank laden
+        uses: actions/cache/restore@v4
+        with:
+          path: radar.db
+          key: radar-db-${{ github.run_id }}
+          restore-keys: radar-db-
+
+      - name: Markt-Radar ausführen
+        run: python radar.py --einmal
+
+      # Datenbank für den nächsten Lauf speichern (auch wenn etwas schiefging)
+      - name: Datenbank speichern
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: radar.db
+          key: radar-db-${{ github.run_id }}-${{ github.run_attempt }}

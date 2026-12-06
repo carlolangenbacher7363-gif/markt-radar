@@ -1,0 +1,12 @@
+# BEISPIEL-Watchlist (wird nur benutzt, wenn es keine watchlist.txt und kein
+# GitHub-Secret WATCHLIST gibt). Deine echte Liste steht in watchlist.txt.
+# Eine Aktie pro Zeile.
+# Format:   Börsenkürzel | Name, unter dem die Firma in Nachrichten vorkommt
+# Deutsche Aktien bekommen ".DE" ans Kürzel (Börse Xetra).
+# Zeilen mit # am Anfang werden ignoriert.
+
+NVDA | Nvidia
+AAPL | Apple
+MSFT | Microsoft
+SAP.DE | SAP
+RHM.DE | Rheinmetall
