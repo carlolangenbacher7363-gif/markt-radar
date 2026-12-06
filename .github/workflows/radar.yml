@@ -22,7 +22,7 @@ permissions:
 jobs:
   radar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     env:
       TZ: Europe/Berlin                      # deutsche Uhrzeit für den Bericht um 07:30
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -66,8 +66,12 @@ jobs:
           fi
           (sha1sum daten/archiv.enc 2>/dev/null || echo leer) > "$RUNNER_TEMP/archiv_vorher"
 
+      # GitHub startet geplante Läufe oft nur alle 45–60 Minuten. Deshalb bleibt jeder Lauf
+      # 50 Minuten aktiv und prüft selbst alle 3 Minuten (für öffentliche Projekte kostenlos).
       - name: Markt-Radar ausführen
-        run: python radar.py --einmal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python radar.py --dauer 50
 
       # Nur wenn sich das Archiv geändert hat: neu hochladen (ohne alte Versionen)
       - name: Archiv speichern
@@ -75,15 +79,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          [ -f daten/archiv.enc ] || exit 0
-          sha1sum daten/archiv.enc | cmp -s - "$RUNNER_TEMP/archiv_vorher" && exit 0
-          cd daten
-          git init -q -b daten
-          git add archiv.enc
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Archiv aktualisiert"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" daten:daten
-          echo "Archiv gespeichert"
+        run: bash .github/archiv_speichern.sh
 
       # Datenbank für den nächsten Lauf speichern (auch wenn etwas schiefging)
       - name: Datenbank speichern

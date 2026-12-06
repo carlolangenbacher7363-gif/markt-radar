@@ -105,9 +105,13 @@ def nachrichten_durchlauf(db, alarme_erlaubt=True):
         ereignis = speicher.ereignis_lesen(db, ereignis_id)
         serioese = [q for q in ereignis["quellen"].split("|") if bewertung.ist_serioes(q)]
         bonus = bewertung.bonus_mehrere_quellen(len(serioese))
-        punkte = max(grund, ereignis["beste_punkte"]) + bonus
+        alle_quellen = len(set(ereignis["quellen"].split("|")))
+        breite = bewertung.bonus_breite(alle_quellen)
+        punkte = max(grund, ereignis["beste_punkte"]) + bonus + breite
         if bonus:
             gruende = gruende + [f"{len(serioese)} seriöse Quellen +{bonus:g}"]
+        if breite:
+            gruende = gruende + [f"{alle_quellen} Medien berichten +{breite:g}"]
         m["punkte"] = punkte
         m["stufe"] = bewertung.stufe(punkte, hat_serioese_quelle=bool(serioese))
         m["gruende"] = ", ".join(gruende)
@@ -327,6 +331,29 @@ def einmal():
     speicher.aufraeumen(db)
     db.commit()
     db.execute("VACUUM")  # Datei klein halten (wird bei GitHub zwischengespeichert)
+    db.close()
+
+
+def archiv_hochladen():
+    """Bei GitHub: neue Archiv-Einträge sofort hochladen, damit die Plattform sie zeigt."""
+    if OEFFENTLICH and archiv.ist_aktiv():
+        import subprocess
+        try:
+            subprocess.run(["bash", ".github/archiv_speichern.sh"], timeout=90, check=False)
+        except Exception as fehler:
+            print(f"  ! Archiv hochladen: {fehler.__class__.__name__}")
+
+
+def dauerlauf_github(minuten):
+    """GitHub startet geplante Läufe oft nur alle 45–60 Minuten statt alle 5.
+    Deshalb bleibt jeder Lauf bis zu X Minuten aktiv und prüft alle paar Minuten selbst."""
+    ende = time.time() + minuten * 60
+    while True:
+        _sicher_ausfuehren("Durchlauf", einmal)
+        archiv_hochladen()
+        if time.time() + einstellungen.ABRUF_ALLE_MINUTEN * 60 > ende:
+            break
+        time.sleep(einstellungen.ABRUF_ALLE_MINUTEN * 60)
 
 
 if __name__ == "__main__":
@@ -336,6 +363,8 @@ if __name__ == "__main__":
         testlauf()
     elif "--einmal" in sys.argv:
         einmal()
+    elif "--dauer" in sys.argv:  # bei GitHub: python radar.py --dauer 50
+        dauerlauf_github(float(sys.argv[sys.argv.index("--dauer") + 1]))
     else:
         try:
             dauerbetrieb()

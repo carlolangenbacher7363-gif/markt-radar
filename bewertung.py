@@ -133,6 +133,15 @@ def bonus_mehrere_quellen(anzahl_serioese):
     return min(max(bonus, 0), einstellungen.MAX_PUNKTE_MEHRERE_QUELLEN)
 
 
+def bonus_breite(anzahl_alle):
+    """Berichten sehr viele Medien gleichzeitig (egal welche), ist es ein großes Thema."""
+    bonus = 0
+    for schwelle, punkte in einstellungen.BREITE_BONUS:
+        if anzahl_alle >= schwelle:
+            bonus = punkte
+    return bonus
+
+
 def stufe(punkte, hat_serioese_quelle=True):
     if punkte >= einstellungen.PUNKTE_FUER_ALARM:
         ergebnis = 3

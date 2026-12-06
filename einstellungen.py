@@ -187,6 +187,10 @@ OFFIZIELL_BONUS = 2
 PUNKTE_PRO_WEITERER_QUELLE = 1.5
 MAX_PUNKTE_MEHRERE_QUELLEN = 6
 
+# Sehr viele Medien insgesamt (auch kleinere) zum selben Ereignis -> großes Thema
+# (ab 8 Medien +1,5 Punkte, ab 15 Medien +3 Punkte)
+BREITE_BONUS = [(8, 1.5), (15, 3)]
+
 # Seriöse Verlage. Nur diese zählen bei "mehrere Quellen". Ein Sofort-Alarm
 # braucht mindestens eine seriöse oder offizielle Quelle – sonst höchstens Stufe 2.
 # (Es reicht ein Teil des Namens: "Reuters" passt auch auf "Reuters UK".)
@@ -195,7 +199,10 @@ SERIOESE_QUELLEN = [
     "Reuters", "Bloomberg", "CNBC", "Wall Street Journal", "WSJ", "Financial Times", "Associated Press",
     "AP News", "MarketWatch", "Barron's", "New York Times", "NYT", "BBC", "Yahoo Finance", "Fox Business",
     "CNN", "Axios", "The Guardian", "The Economist", "Nikkei", "Politico", "Fortune", "Business Insider",
-    "Investing.com", "Washington Post",
+    "Investing.com", "Washington Post", "NBC News", "ABC News", "CBS News", "NPR", "Sky News", "The Times",
+    "The Telegraph", "The Independent", "Al Jazeera", "Euronews", "Times of India", "Business Standard",
+    "Hindustan Times", "South China Morning Post", "Straits Times", "Le Monde", "Kyodo", "Semafor",
+    "The Hill", "USA Today", "Los Angeles Times", "Australian Financial Review", "Globe and Mail",
     # Deutsch
     "Handelsblatt", "FAZ", "Frankfurter Allgemeine", "Tagesschau", "tagesschau", "Spiegel", "SPIEGEL",
     "Börsen-Zeitung", "n-tv", "WELT", "Süddeutsche", "ZEIT ONLINE", "WirtschaftsWoche", "manager magazin",
