@@ -1,0 +1,21 @@
+# Aussehen der Plattform: ruhig, wie ein Kursblatt – Grau, eine Akzentfarbe (Petrol)
+[theme]
+base = "light"
+primaryColor = "#0E6B63"
+backgroundColor = "#FAFAFA"
+secondaryBackgroundColor = "#F4F4F5"
+textColor = "#171717"
+borderColor = "#E5E5E5"
+baseRadius = "10px"
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#F4F4F5"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

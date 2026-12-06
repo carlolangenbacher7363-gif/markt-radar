@@ -4,7 +4,7 @@ Beobachtet rund um die Uhr Wirtschafts- und Weltnachrichten und meldet sich **nu
 marktbewegenden Ereignissen** – per Telegram aufs Handy. Keine Kaufempfehlungen, keine KI-Prognosen,
 nur Fakten aus seriösen Quellen. Komplett kostenlos.
 
-**Stand:** Alle 4 Schritte sind fertig: News-Alarm, Telegram, Aktien-Analyse, Tagesbericht.
+**Stand:** News-Alarm, Telegram, Aktien-Analyse, Tagesbericht und die Plattform im Browser sind fertig.
 Rund um die Uhr läuft es kostenlos über **GitHub Actions** (ohne Kreditkarte) – siehe unten.
 
 ---
@@ -42,6 +42,42 @@ ausführen.
 
 **Läufe ansehen:** `https://github.com/DEIN-NAME/markt-radar/actions` – grüner Haken = alles gut.
 Einen Lauf von Hand starten: dort „Markt-Radar“ → „Run workflow“.
+
+---
+
+## Plattform im Browser (Handy und PC)
+
+Alles übersichtlich an einem Ort, geschützt mit Passwort:
+
+- **Überblick:** DAX, S&P 500, Nasdaq, Euro, Gold · wichtigste Nachrichten der letzten 24 Std. · Quartalszahlen bald
+- **Suche:** jede Aktie und jeder ETF (Name, Kürzel oder ISIN) – Chart, Analysten (Kaufen/Halten/Verkaufen,
+  Kursziele, Hoch-/Herabstufungen), Quartalszahlen mit Erwartung, Insider, Großanleger, Nachrichten.
+  Bei ETFs: Kosten, größte Positionen, Branchen. Bei deutschen Aktien kommen Analysten-Änderungen und
+  Insider-Geschäfte aus den Pflichtmeldungen (dpa-AFX-Analysen, EQS-DD, Stimmrechtsmitteilungen).
+- **Watchlist:** deine Aktien auf einen Blick, Zeile anklicken für Details
+- **Archiv:** alle Telegram-Nachrichten zum Nachlesen und Durchsuchen (ab Einrichtung der Plattform)
+
+**Einmalig einrichten (ca. 5 Minuten):**
+
+1. Änderungen hochladen (erzeugt auch Passwort und Archiv-Schlüssel):
+   ```powershell
+   cd C:\Users\Carlo\Projekte\markt-radar; .venv\Scripts\python.exe github_einrichten.py
+   ```
+2. https://share.streamlit.io öffnen → **„Continue with GitHub“** → GitHub-Zugriff erlauben.
+3. **„Create app“** → „Deploy a public app from GitHub“ (die Seite ist trotzdem mit Passwort geschützt):
+   - Repository: `markt-radar` · Branch: `main` · Main file path: `app.py`
+   - App URL: einen Namen wählen, z. B. `mein-markt-radar`
+4. **„Advanced settings“** → bei **Secrets** den kompletten Inhalt der Datei `streamlit_secrets.txt`
+   (liegt im Projektordner) einfügen → Save → **Deploy**.
+5. Nach 2–3 Minuten ist die Seite da. Passwort: steht in `streamlit_secrets.txt` hinter `APP_PASSWORT`.
+   Auf dem Handy: Seite öffnen → Browser-Menü → „Zum Startbildschirm hinzufügen“.
+
+**Gut zu wissen:**
+- Wurde die Seite länger nicht geöffnet, schläft sie ein. Dann erscheint ein Knopf „Yes, get this app back up“ –
+  anklicken, nach ca. 30 Sekunden ist sie da.
+- Neue Telegram-Nachrichten erscheinen im Archiv nach etwa 5–10 Minuten.
+- Nach jedem Neuladen der Seite fragt sie wieder nach dem Passwort (der Browser kann es sich merken).
+- Lokal ansehen: `.venv\Scripts\python.exe -m streamlit run app.py`
 
 ---
 
@@ -104,8 +140,8 @@ Du bekommst für jede Aktie aus `watchlist.txt` – nur Fakten, keine Empfehlung
 | Letzte 4 Quartale: Gewinn/Aktie vs. Erwartung, Umsatz | Yahoo | ✅ | ✅ |
 | Erwartung fürs nächste Quartal | Yahoo | ✅ | ✅ |
 | Analysten: Kaufen/Halten/Verkaufen, Kursziele | Yahoo | ✅ | ✅ |
-| Einzelne Hoch-/Herabstufungen (30 Tage) | Yahoo | ✅ | ❌ gratis nicht verfügbar |
-| Insider-Käufe/-Verkäufe (30 Tage) | Yahoo (SEC Form 4) | ✅ | ❌ |
+| Einzelne Hoch-/Herabstufungen (30 Tage) | Yahoo / dpa-AFX-Schlagzeilen | ✅ | ✅ (meiste große Banken) |
+| Insider-Käufe/-Verkäufe (30 Tage) | Yahoo (SEC Form 4) / EQS-DD-Pflichtmeldungen | ✅ | ✅ |
 | Größte Fonds und deren Veränderung | Yahoo (SEC 13F, quartalsweise) | ✅ | ❌ |
 | Nach den Zahlen: Ergebnis vs. Erwartung + Kursreaktion | Yahoo | ✅ | ✅ |
 
@@ -182,6 +218,9 @@ Dann die Schwelle anpassen.
 | `watchlist.beispiel.txt` | Muster-Watchlist (deine echte `watchlist.txt` bleibt privat) |
 | `telegram_bot.py` | Versand an Telegram |
 | `telegram_einrichten.py` | Einmalige Telegram-Einrichtung |
+| `app.py` | Die Plattform (Streamlit) |
+| `archiv.py` | Verschlüsseltes Archiv aller Telegram-Nachrichten (Zweig „daten“ bei GitHub) |
+| `pflichtmeldungen.py` | Deutsche Aktien: Analysten (dpa-AFX), Insider (EQS-DD), Stimmrechte (EQS-PVR) |
 
 ## Quellen (alle kostenlos)
 

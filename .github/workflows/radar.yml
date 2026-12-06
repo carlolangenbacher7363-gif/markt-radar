@@ -15,6 +15,10 @@ concurrency:
   group: markt-radar
   cancel-in-progress: false
 
+# Darf das verschlüsselte Archiv in den Zweig "daten" schreiben
+permissions:
+  contents: write
+
 jobs:
   radar:
     runs-on: ubuntu-latest
@@ -24,6 +28,7 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       WATCHLIST: ${{ secrets.WATCHLIST }}
+      ARCHIV_SCHLUESSEL: ${{ secrets.ARCHIV_SCHLUESSEL }}
     steps:
       - name: Code holen
         uses: actions/checkout@v4
@@ -33,9 +38,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements-radar.txt
 
       - name: Bibliotheken installieren
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-radar.txt
 
       # Die Datenbank (was wurde schon gemeldet?) vom letzten Lauf zurückholen
       - name: Datenbank laden
@@ -45,8 +51,34 @@ jobs:
           key: radar-db-${{ github.run_id }}
           restore-keys: radar-db-
 
+      # Das verschlüsselte Archiv (für die Plattform) aus dem Zweig "daten" holen
+      - name: Archiv laden
+        continue-on-error: true
+        run: |
+          mkdir -p daten
+          if git fetch -q --depth 1 origin daten 2>/dev/null; then
+            git show FETCH_HEAD:archiv.enc > daten/archiv.enc || rm -f daten/archiv.enc
+          fi
+          (sha1sum daten/archiv.enc 2>/dev/null || echo leer) > "$RUNNER_TEMP/archiv_vorher"
+
       - name: Markt-Radar ausführen
         run: python radar.py --einmal
+
+      # Nur wenn sich das Archiv geändert hat: neu hochladen (ohne alte Versionen)
+      - name: Archiv speichern
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f daten/archiv.enc ] || exit 0
+          sha1sum daten/archiv.enc | cmp -s - "$RUNNER_TEMP/archiv_vorher" && exit 0
+          cd daten
+          git init -q -b daten
+          git add archiv.enc
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Archiv aktualisiert"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" daten:daten
+          echo "Archiv gespeichert"
 
       # Datenbank für den nächsten Lauf speichern (auch wenn etwas schiefging)
       - name: Datenbank speichern

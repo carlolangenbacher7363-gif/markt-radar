@@ -13,6 +13,7 @@
 #   4. Quartalszahlen der nächsten 14 Tage
 #   Montags zusätzlich: ausführliche Analyse jeder Watchlist-Aktie
 # =====================================================================
+import os
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -90,6 +91,8 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
                 text = f"{x['firma']}: {x['art']}"
                 if x["art"].startswith(("⬆", "⬇")) and x["von"]:
                     text += f" ({x['von']} → {x['nach']})"
+                elif x["nach"] and not x["von"]:
+                    text += f" '{x['nach']}'"
                 if x["ziel_neu"]:
                     text += f", Ziel {aktien.zahl(x['ziel_neu'], 0)}"
                 neues.append(text)
@@ -114,11 +117,16 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
 
 
 def senden(db):
-    """Erstellt den Bericht, zeigt ihn an und schickt ihn an Telegram."""
+    """Erstellt den Bericht, zeigt ihn an und schickt ihn an Telegram (und ins Archiv)."""
     daten = aktien.daten_holen()
-    print("\n\n".join(abschnitte_erstellen(db, html=False, aktien_daten=daten)))
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("Tagesbericht erstellt.")  # GitHub-Protokolle sind öffentlich -> kein Inhalt
+    else:
+        print("\n\n".join(abschnitte_erstellen(db, html=False, aktien_daten=daten)))
     if telegram_bot.ist_eingerichtet():
-        telegram_bot.senden_lang(abschnitte_erstellen(db, html=True, aktien_daten=daten))
+        ok = telegram_bot.senden_lang(abschnitte_erstellen(db, html=True, aktien_daten=daten),
+                                      art="bericht", titel=f"Tagesbericht {date.today():%d.%m.%Y}")
+        print("Tagesbericht an Telegram:", "gesendet" if ok else "FEHLER")
 
 
 def ist_berichtszeit(db):

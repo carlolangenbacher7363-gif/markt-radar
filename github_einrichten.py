@@ -12,11 +12,13 @@
 #   3. startet den ersten Lauf
 #  Später einfach nochmal ausführen, um Änderungen hochzuladen.
 # =====================================================================
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 
-from dotenv import dotenv_values
+from cryptography.fernet import Fernet
+from dotenv import dotenv_values, set_key
 
 sys.stdout.reconfigure(encoding="utf-8")
 ORDNER = Path(__file__).parent
@@ -48,6 +50,17 @@ if not geheim.get("TELEGRAM_BOT_TOKEN") or not geheim.get("TELEGRAM_CHAT_ID"):
     print("❌ Telegram ist noch nicht eingerichtet. Bitte zuerst:  python telegram_einrichten.py")
     sys.exit(1)
 
+# Schlüssel fürs Archiv und Passwort für die Plattform: nur EINMAL erzeugen und in .env merken.
+# (Ein neuer Schlüssel würde das alte Archiv unlesbar machen.)
+WOERTER = ["adler", "birke", "dach", "eiche", "fluss", "garten", "hafen", "insel", "kompass", "leuchte",
+           "mond", "nebel", "ozean", "palme", "quelle", "regen", "sonne", "tanne", "ufer", "wolke"]
+if not geheim.get("ARCHIV_SCHLUESSEL"):
+    set_key(ORDNER / ".env", "ARCHIV_SCHLUESSEL", Fernet.generate_key().decode(), quote_mode="never")
+if not geheim.get("APP_PASSWORT"):
+    passwort = "-".join(secrets.choice(WOERTER) for _ in range(3)) + f"-{secrets.randbelow(90) + 10}"
+    set_key(ORDNER / ".env", "APP_PASSWORT", passwort, quote_mode="never")
+geheim = dotenv_values(ORDNER / ".env")
+
 login = befehl("gh", "api", "user", "--jq", ".login").stdout.strip()
 nutzer_id = befehl("gh", "api", "user", "--jq", ".id").stdout.strip()
 print(f"✅ Angemeldet bei GitHub als {login}")
@@ -76,7 +89,16 @@ befehl("gh", "secret", "set", "TELEGRAM_CHAT_ID", eingabe=geheim["TELEGRAM_CHAT_
 watchlist = ORDNER / "watchlist.txt"
 if watchlist.exists():
     befehl("gh", "secret", "set", "WATCHLIST", eingabe=watchlist.read_text(encoding="utf-8"))
-print("✅ Telegram-Schlüssel und Watchlist sicher hinterlegt")
+befehl("gh", "secret", "set", "ARCHIV_SCHLUESSEL", eingabe=geheim["ARCHIV_SCHLUESSEL"])
+print("✅ Telegram-Schlüssel, Watchlist und Archiv-Schlüssel sicher hinterlegt")
+
+# --- Zugangsdaten für die Plattform (Streamlit) in eine private Datei schreiben ---
+(ORDNER / "streamlit_secrets.txt").write_text(
+    f'APP_PASSWORT = "{geheim["APP_PASSWORT"]}"\n'
+    f'ARCHIV_SCHLUESSEL = "{geheim["ARCHIV_SCHLUESSEL"]}"\n'
+    f'ARCHIV_URL = "https://raw.githubusercontent.com/{login}/{PROJEKTNAME}/daten/archiv.enc"\n',
+    encoding="utf-8")
+print("✅ Zugangsdaten für die Plattform stehen in streamlit_secrets.txt (bleibt auf deinem PC)")
 
 # --- 3. Ersten Lauf starten ---
 befehl("gh", "workflow", "enable", "radar.yml", pruefen=False)
@@ -86,6 +108,10 @@ print(f"""
 🎉 Fertig! Der Markt-Radar läuft jetzt alle 5 Minuten bei GitHub – auch wenn dein PC aus ist.
    Der erste Lauf liest nur ein (keine Alarme). Danach kommen Alarme und Mo–Fr um 07:30 der Bericht.
    Läufe ansehen: https://github.com/{login}/{PROJEKTNAME}/actions
+
+   PLATTFORM: Falls noch nicht geschehen, auf https://share.streamlit.io einrichten
+   (Anleitung in README.md, Abschnitt "Plattform im Browser"). Die Zugangsdaten
+   stehen in der Datei streamlit_secrets.txt.
 
    WICHTIG: Lass radar.py / starten.bat auf deinem PC jetzt NICHT mehr laufen,
    sonst bekommst du jede Meldung doppelt.

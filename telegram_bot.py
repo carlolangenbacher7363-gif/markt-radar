@@ -9,6 +9,8 @@ import os
 import requests
 from dotenv import load_dotenv
 
+import archiv
+
 load_dotenv()  # liest die Datei .env (dort stehen deine geheimen Schlüssel)
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -24,21 +26,26 @@ def text_sicher(text):
     return html.escape(text, quote=False)
 
 
-def senden_lang(abschnitte_html):
+def senden_lang(abschnitte_html, art=None, titel=""):
     """Schickt lange Texte in mehreren Nachrichten. Abschnitte werden nie mittendrin
-    getrennt, solange einer allein unter 3.800 Zeichen bleibt."""
-    paket = ""
+    getrennt, solange einer allein unter 3.800 Zeichen bleibt.
+    Ins Archiv kommt der ganze Text als EIN Eintrag."""
+    paket, geklappt = "", False
     for abschnitt in abschnitte_html:
         if paket and len(paket) + len(abschnitt) + 2 > 3800:
-            senden(paket)
+            geklappt = senden(paket) or geklappt
             paket = ""
         paket = f"{paket}\n\n{abschnitt}" if paket else abschnitt
     if paket:
-        senden(paket)
+        geklappt = senden(paket) or geklappt
+    if geklappt and art:
+        archiv.merken(art, titel, "\n\n".join(abschnitte_html))
+    return geklappt
 
 
-def senden(nachricht_html):
-    """Schickt eine Nachricht. Gibt True zurück, wenn es geklappt hat."""
+def senden(nachricht_html, art=None, titel=""):
+    """Schickt eine Nachricht. Gibt True zurück, wenn es geklappt hat.
+    Mit art ('alarm', 'index') wird sie zusätzlich im Archiv gespeichert."""
     if not ist_eingerichtet():
         return False
     try:
@@ -54,6 +61,8 @@ def senden(nachricht_html):
         )
         if not antwort.ok:
             print(f"  ! Telegram-Fehler: {antwort.status_code} {antwort.text[:200]}")
+        elif art:
+            archiv.merken(art, titel, nachricht_html)
         return antwort.ok
     except Exception as fehler:
         print(f"  ! Telegram nicht erreichbar: {fehler.__class__.__name__}")

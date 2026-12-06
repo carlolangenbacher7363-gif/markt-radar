@@ -24,6 +24,7 @@ import yfinance as yf
 
 import bewertung
 import einstellungen
+import pflichtmeldungen
 import telegram_bot
 
 # yfinance meldet fehlende Daten (z. B. bei DAX-Werten) sehr laut – das blenden wir aus.
@@ -251,10 +252,25 @@ def _nach_den_zahlen(t):
     }
 
 
+def _deutsche_pflichtmeldungen(name):
+    """Für deutsche Aktien: Analysten-Schlagzeilen und Insider-Meldungen (siehe pflichtmeldungen.py)."""
+    grenze = date.today() - timedelta(days=einstellungen.ANALYSTEN_TAGE)
+    aenderungen = [x for x in _sicher(lambda: pflichtmeldungen.analysten(name), []) if x["datum"] >= grenze]
+    meldungen = [x for x in _sicher(lambda: pflichtmeldungen.insider(name), []) if x["datum"] >= grenze]
+    return aenderungen, {"meldungen": meldungen}
+
+
+def ist_deutsch(kuerzel):
+    return kuerzel.upper().endswith((".DE", ".F"))
+
+
 def analysieren(kuerzel, name):
     """Sammelt alle Fakten zu einer Aktie in einem Dictionary."""
     t = yf.Ticker(kuerzel)
     ziele = _kursziele(t)
+    aenderungen, insider = _analysten_aenderungen(t), _insider(t)
+    if ist_deutsch(kuerzel) and not aenderungen:
+        aenderungen, insider = _deutsche_pflichtmeldungen(name)
     return {
         "kuerzel": kuerzel,
         "name": name,
@@ -265,8 +281,8 @@ def analysieren(kuerzel, name):
         "umsaetze": _umsaetze(t),
         "empfehlungen": _empfehlungen(t),
         "kursziele": ziele,
-        "aenderungen": _analysten_aenderungen(t),
-        "insider": _insider(t),
+        "aenderungen": aenderungen,
+        "insider": insider,
         "grossanleger": _grossanleger(t),
         "nach_zahlen": _nach_den_zahlen(t),
     }
@@ -347,18 +363,24 @@ def aktie_als_text(a, html=False):
             zeile = f"   {x['datum']:%d.%m.} {x['firma']}: {x['art']}"
             if x["art"].startswith(("⬆", "⬇")) and x["von"]:
                 zeile += f" {x['von']} → {x['nach']}"
+            elif x["nach"] and not x["von"]:
+                zeile += f" '{x['nach']}'"
             if x["ziel_neu"]:
                 if x["ziel_alt"] and x["ziel_alt"] != x["ziel_neu"]:
                     zeile += f", Ziel {zahl(x['ziel_alt'], 0)} → {zahl(x['ziel_neu'], 0)}"
                 else:
                     zeile += f", Ziel {zahl(x['ziel_neu'], 0)}"
             z.append(e(zeile))
-    elif a["kuerzel"].endswith(".DE"):
-        z.append(e("   (Einzelne Hoch-/Herabstufungen gibt es für deutsche Aktien gratis leider nicht)"))
+    elif ist_deutsch(a["kuerzel"]):
+        z.append(e(f"   Keine Analysten-Meldungen (dpa-AFX) in den letzten {einstellungen.ANALYSTEN_TAGE} Tagen gefunden"))
 
     # 4. Insider und Großanleger
     ins = a["insider"]
-    if ins and (ins["kaeufe"] or ins["verkaeufe"]):
+    if ins and ins.get("meldungen"):
+        z.append(e(f"👔 Insider-Meldungen ({einstellungen.ANALYSTEN_TAGE} Tage):"))
+        for x in ins["meldungen"][:5]:
+            z.append(e(f"   {x['datum']:%d.%m.} {x['person']}: {x['art']}"))
+    elif ins and (ins.get("kaeufe") or ins.get("verkaeufe")):
         def anzahl(n, wert, wort):
             return f"{n} {wort} ({gross(wert)})" if n else f"keine {wort}"
         z.append(e(f"👔 Insider ({einstellungen.ANALYSTEN_TAGE} Tage): {anzahl(ins['kaeufe'], ins['kauf_wert'], 'Käufe')}, "

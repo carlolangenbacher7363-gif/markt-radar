@@ -1,0 +1,6 @@
+# Nur das, was der Radar bei GitHub braucht (schneller als die volle Liste)
+feedparser
+requests
+yfinance
+python-dotenv
+cryptography

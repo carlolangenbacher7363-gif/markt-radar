@@ -1,4 +1,9 @@
+# Alles für Radar UND Plattform (Streamlit Cloud liest diese Datei)
 feedparser
 requests
 yfinance
 python-dotenv
+cryptography
+streamlit
+altair
+pandas

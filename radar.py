@@ -14,10 +14,12 @@
 #   5. DAX / S&P 500 / Nasdaq auf starke Bewegungen prüfen
 #   6. Mo–Fr morgens: Tagesbericht verschicken (siehe bericht.py)
 # =====================================================================
+import os
 import sys
 import time
 from datetime import datetime
 
+import archiv
 import bericht
 import bewertung
 import einstellungen
@@ -26,8 +28,9 @@ import quellen
 import speicher
 import telegram_bot
 
-# Damit Umlaute und Symbole im Windows-Terminal richtig angezeigt werden
-sys.stdout.reconfigure(encoding="utf-8")
+# Bei GitHub sind die Protokolle ÖFFENTLICH lesbar. Dort schreiben wir deshalb
+# keine Inhalte (Schlagzeilen, Watchlist) ins Protokoll, nur Zahlen.
+OEFFENTLICH = os.getenv("GITHUB_ACTIONS") == "true"
 
 EIN_TAG = 24 * 3600
 
@@ -49,13 +52,16 @@ def alarm_senden(meldung, ereignis, punkte, gruende):
         f"Warum wichtig: {t(', '.join(gruende))} (= {punkte:.0f} Punkte)\n"
         f"<a href=\"{t(meldung['link'])}\">Zur Meldung</a>"
     )
-    print("\n" + "=" * 70)
-    print(f"🔴 ALARM [{jetzt_text()}]  {meldung['titel']}")
-    print(f"   Quellen: {', '.join(quellen_liste)}")
-    print(f"   Gründe:  {', '.join(gruende)}  (= {punkte:.0f} Punkte)")
-    print(f"   {meldung['link']}")
-    print("=" * 70 + "\n")
-    telegram_bot.senden(nachricht)
+    if OEFFENTLICH:
+        print(f"[{jetzt_text()}] Alarm gesendet")
+    else:
+        print("\n" + "=" * 70)
+        print(f"🔴 ALARM [{jetzt_text()}]  {meldung['titel']}")
+        print(f"   Quellen: {', '.join(quellen_liste)}")
+        print(f"   Gründe:  {', '.join(gruende)}  (= {punkte:.0f} Punkte)")
+        print(f"   {meldung['link']}")
+        print("=" * 70 + "\n")
+    telegram_bot.senden(nachricht, art="alarm", titel=meldung["titel"])
 
 
 # ---------------------------------------------------------------------
@@ -106,7 +112,7 @@ def nachrichten_durchlauf(db, alarme_erlaubt=True):
                 and not speicher.alarm_schon_gesendet(db, ereignis_id)):
             alarm_senden(m, ereignis, punkte, gruende)
             speicher.alarm_merken(db, ereignis_id)
-        elif alarme_erlaubt and m["stufe"] == 2:
+        elif alarme_erlaubt and m["stufe"] == 2 and not OEFFENTLICH:
             print(f"  [{jetzt_text()}] Stufe 2 ({punkte:.0f} P.): {m['titel']}  – {m['quelle']}")
 
     db.commit()
@@ -128,7 +134,7 @@ def index_durchlauf(db):
         richtung = "📈 steigt" if prozent > 0 else "📉 fällt"
         text = f"{richtung}: {name} {prozent:+.1f} % heute"
         print(f"\n🔴 INDEX-ALARM [{jetzt_text()}]  {text}\n")
-        telegram_bot.senden(f"🔴 <b>INDEX-ALARM</b>\n\n{telegram_bot.text_sicher(text)}")
+        telegram_bot.senden(f"🔴 <b>INDEX-ALARM</b>\n\n{telegram_bot.text_sicher(text)}", art="index", titel=text)
     db.commit()
 
 
@@ -202,6 +208,7 @@ def dauerbetrieb():
 # ---------------------------------------------------------------------
 def einmal():
     db = speicher.verbinden()
+    archiv.watchlist_merken(bewertung.watchlist_laden())  # für die Plattform (verschlüsselt)
     if speicher.ist_leer(db):
         # Keine Datenbank vom letzten Lauf -> erst einlesen, sonst gäbe es eine Alarm-Flut
         gesamt, neu = nachrichten_durchlauf(db, alarme_erlaubt=False)
@@ -226,6 +233,8 @@ def einmal():
 
 
 if __name__ == "__main__":
+    # Damit Umlaute und Symbole im Windows-Terminal richtig angezeigt werden
+    sys.stdout.reconfigure(encoding="utf-8")
     if "--test" in sys.argv:
         testlauf()
     elif "--einmal" in sys.argv:

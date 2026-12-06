@@ -7,3 +7,12 @@ __pycache__/
 
 # Deine echte Watchlist bleibt privat (bei GitHub steht sie im Secret WATCHLIST)
 watchlist.txt
+
+# Archiv-Ordner (wird bei GitHub im Zweig "daten" verschlüsselt gespeichert)
+daten/
+# Zugangsdaten für die Plattform – niemals hochladen!
+streamlit_secrets.txt
+.streamlit/secrets.toml
+
+# Lokale Test-Einstellungen
+.claude/
