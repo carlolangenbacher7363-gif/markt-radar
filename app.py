@@ -64,6 +64,34 @@ st.markdown("""
            vertical-align: middle; }
   .archiv { font-size: 14px; line-height: 22px; }
   .archiv a { color: #0E6B63; }
+  .karte { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 24px;
+           background: #FFFFFF; border: 1px solid rgba(23,23,23,0.08); border-radius: 12px; padding: 20px;
+           margin-bottom: 16px; }
+  .k-label { font-size: 13px; color: #737373; }
+  .k-wert { font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .k-zusatz { font-size: 13px; color: #525252; margin-top: 2px; }
+  .kurse { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px;
+           margin-bottom: 4px; }
+  .kurse > div { background: #FFFFFF; border: 1px solid rgba(23,23,23,0.08); border-radius: 12px;
+                 padding: 12px 16px; }
+  .zeile-k { padding: 4px 0; }
+  .zeile-k a { color: #171717; text-decoration: none; }
+  .zeile-k a:hover { color: #0E6B63; text-decoration: underline; }
+  [data-testid="stHorizontalBlock"]:has(.zeile-k) { border-bottom: 1px solid rgba(23,23,23,0.08);
+                                                    padding-bottom: 8px; }
+  .st-key-menue { display: none; }
+  @media (max-width: 640px) {
+    .st-key-menue { display: block; position: sticky; top: 0; z-index: 99; background: #FAFAFA;
+                    border-bottom: 1px solid rgba(23,23,23,0.08); padding: 4px 0; }
+    .st-key-menue [data-testid="stHorizontalBlock"] { flex-direction: row !important; flex-wrap: nowrap; gap: 4px; }
+    .st-key-menue [data-testid="stHorizontalBlock"] > div { min-width: 0 !important; width: auto !important;
+                                                            flex: 1 1 0 !important; }
+    .st-key-menue a { padding: 4px 2px !important; justify-content: center; }
+    .st-key-menue a p { font-size: 12px !important; }
+    [data-testid="stHorizontalBlock"]:has(.zeile-k) { flex-direction: column; gap: 0; }
+    [data-testid="stHorizontalBlock"]:has(.zeile-k) > div { width: 100% !important; flex: 1 1 auto !important; }
+    h1 { font-size: 26px !important; }
+  }
   .kennzahl-label { font-size: 13px; color: #737373; }
   .kennzahl-wert { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
 </style>
@@ -214,8 +242,10 @@ def suchen(text):
     ergebnis = [{"kuerzel": t["symbol"], "name": t.get("longname") or t.get("shortname") or t["symbol"],
                  "art": arten.get(t.get("quoteType"), t.get("quoteType", "")), "boerse": t.get("exchDisp", "")}
                 for t in treffer if t.get("quoteType") in arten]
-    # Aktien und ETFs zuerst, deutsche Börsenplätze vor ausländischen
-    return sorted(ergebnis, key=lambda t: (t["art"] not in ("Aktie", "ETF"), not t["kuerzel"].endswith(".DE")))
+    # Aktien und ETFs zuerst. Aktien: Yahoo-Reihenfolge (Heimatbörse zuerst, dort gibt es die meisten
+    # Analystendaten). ETFs: Xetra-Listing bevorzugen (in Euro).
+    return sorted(ergebnis, key=lambda t: (t["art"] not in ("Aktie", "ETF"),
+                                           t["art"] == "ETF" and not t["kuerzel"].endswith(".DE")))
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -282,25 +312,128 @@ def deutsche_meldungen(name):
             "stimmrechte": pflichtmeldungen.stimmrechte(name, tage=365)}
 
 
-@st.cache_data(ttl=900, show_spinner=False)
-def firmen_news(name, deutsch):
+def _google_news(suche, deutsch, anzahl=12):
+    """Schlagzeilen von Google News, ohne Clickbait-Verlage, neueste zuerst."""
     basis = einstellungen.GOOGLE_DE if deutsch else einstellungen.GOOGLE_EN
     try:
-        antwort = requests.get(basis + requests.utils.quote(f'"{name}" when:7d'),
+        antwort = requests.get(basis + requests.utils.quote(suche),
                                headers={"User-Agent": "Mozilla/5.0 (MarktRadar)"}, timeout=15)
         eintraege = feedparser.parse(antwort.content).entries
     except Exception:
         return []
-    ergebnis = []
+    ergebnis, gesehen = [], set()
     for e in eintraege:
         verlag = e.get("source", {}).get("title", "")
         if any(b.lower() in verlag.lower() for b in einstellungen.BLOCKIERTE_QUELLEN):
             continue
         titel = e.title[: -len(verlag) - 3] if verlag and e.title.endswith(" - " + verlag) else e.title
+        if titel.lower() in gesehen:
+            continue
+        gesehen.add(titel.lower())
         zeit = e.get("published_parsed")
         ergebnis.append({"titel": titel, "link": e.get("link", ""), "quelle": verlag,
                          "zeit": datetime(*zeit[:6]) if zeit else None})
-    return sorted(ergebnis, key=lambda x: x["zeit"] or datetime.min, reverse=True)[:12]
+    return sorted(ergebnis, key=lambda x: x["zeit"] or datetime.min, reverse=True)[:anzahl]
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def firmen_news(name, deutsch):
+    return _google_news(f'"{name}" when:7d', deutsch)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def analystenberichte(name):
+    """Schlagzeilen über Analysten-Einschätzungen (Hoch-/Herabstufungen, Kursziele), deutsch + englisch."""
+    de = _google_news(f'"{name}" (Analyst OR Analysten OR Kursziel OR hochgestuft OR abgestuft) when:30d', True, 10)
+    en = _google_news(f'"{name}" (analyst OR "price target" OR upgrade OR downgrade) when:30d', False, 10)
+    alle = sorted(de + en, key=lambda x: x["zeit"] or datetime.min, reverse=True)
+    # seriöse Verlage nach oben, innerhalb davon nach Datum
+    return sorted(alle, key=lambda x: not bewertung.ist_serioes(x["quelle"]))[:15]
+
+
+# Große Firmen -> Kürzel (für den Analysten-Knopf neben den Nachrichten)
+FIRMEN_KUERZEL = {
+    "Adidas": "ADS.DE", "Airbus": "AIR.DE", "Allianz": "ALV.DE", "BASF": "BAS.DE", "Bayer": "BAYN.DE",
+    "Beiersdorf": "BEI.DE", "BMW": "BMW.DE", "Brenntag": "BNR.DE", "Commerzbank": "CBK.DE",
+    "Continental": "CON.DE", "Daimler Truck": "DTG.DE", "Deutsche Bank": "DBK.DE", "Deutsche Börse": "DB1.DE",
+    "DHL": "DHL.DE", "Deutsche Telekom": "DTE.DE", "E.ON": "EOAN.DE", "Fresenius": "FRE.DE",
+    "Hannover Rück": "HNR1.DE", "Heidelberg Materials": "HEI.DE", "Henkel": "HEN3.DE", "Infineon": "IFX.DE",
+    "Mercedes": "MBG.DE", "Merck": "MRK.DE", "MTU": "MTX.DE", "Munich Re": "MUV2.DE", "Münchener Rück": "MUV2.DE",
+    "Porsche": "P911.DE", "Qiagen": "QIA.DE", "Rheinmetall": "RHM.DE", "RWE": "RWE.DE", "SAP": "SAP.DE",
+    "Siemens": "SIE.DE", "Symrise": "SY1.DE", "Volkswagen": "VOW3.DE", "VW": "VOW3.DE", "Vonovia": "VNA.DE",
+    "Zalando": "ZAL.DE", "Sartorius": "SRT3.DE", "Scout24": "G24.DE", "GEA": "G1A.DE",
+    "Apple": "AAPL", "Microsoft": "MSFT", "Nvidia": "NVDA", "Amazon": "AMZN", "Alphabet": "GOOGL",
+    "Google": "GOOGL", "Meta": "META", "Tesla": "TSLA", "Broadcom": "AVGO", "Berkshire": "BRK-B",
+    "JPMorgan": "JPM", "Eli Lilly": "LLY", "Visa": "V", "Mastercard": "MA", "Walmart": "WMT", "Exxon": "XOM",
+    "UnitedHealth": "UNH", "Oracle": "ORCL", "Netflix": "NFLX", "Costco": "COST", "AMD": "AMD", "Intel": "INTC",
+    "Boeing": "BA", "Goldman Sachs": "GS", "Bank of America": "BAC", "Coca-Cola": "KO", "Pfizer": "PFE",
+    "Palantir": "PLTR", "TSMC": "TSM",
+}
+_DPA_NAMEN = {"Mercedes": "Mercedes-Benz", "Volkswagen": "VW Vz", "Münchener Rück": "Munich Re"}
+_UMLAUTE = re.compile(r"[äöüß]|\b(der|die|das|und|nach|für|mit|wegen)\b", re.IGNORECASE)
+
+
+def firmen_in_titel(titel):
+    """Welche bekannten Firmen (große Firmen + Watchlist) kommen in der Überschrift vor?"""
+    gefunden = {}
+    for name, muster in bewertung._FIRMEN:
+        if name in FIRMEN_KUERZEL and muster.search(titel):
+            gefunden.setdefault(FIRMEN_KUERZEL[name], _DPA_NAMEN.get(name, name))
+    for kuerzel, name in watchlist():
+        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", titel, re.IGNORECASE):
+            gefunden.setdefault(kuerzel, name)
+    return list(gefunden.items())[:3]
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def stimmen_zur_meldung(titel):
+    """Was sagen Analysten/Ökonomen zum Thema der Meldung? Sucht mit den wichtigsten Wörtern der Überschrift."""
+    deutsch = bool(_UMLAUTE.search(titel))
+    klein = titel.lower()
+    # 1) Thema: Stichwörter, die der Radar schon kennt (z. B. "rate hike", "zölle", "gewinnwarnung")
+    themen = [w.strip() for _, (punkte, woerter) in einstellungen.STICHWORT_GRUPPEN.items() if punkte >= 3
+              for w in woerter if w in klein]
+    # 2) Wer: Firmen aus dem Titel und bekannte Akteure (Fed, EZB, Trump, China ...)
+    namen = [n for _, n in firmen_in_titel(titel)]
+    namen += [w for w in _AKTEURE if re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", titel, re.IGNORECASE)]
+    namen = list(dict.fromkeys(namen))
+    if not themen and not namen:
+        return []
+    zusatz = "(Analyst OR Analysten OR Ökonomen OR Experten)" if deutsch else "(analyst OR analysts OR economists)"
+    teile = [f'"{w}"' for w in namen[:2]] + [f'"{w}"' for w in themen[:1]]
+    treffer = _google_news(" ".join(teile) + f" {zusatz} when:4d", deutsch, 25)
+    if len(teile) > 1:  # breiter: nur der wichtigste Teil
+        treffer += _google_news(teile[-1] + (" " + teile[0] if namen else "") + f" {zusatz} when:4d", deutsch, 25)
+    if deutsch and namen:  # bei deutschen Meldungen auch englische Analysten-Stimmen (dort gibt es mehr)
+        en_namen = [{"Hormus": "Hormuz", "Russland": "Russia", "Öl": "oil", "EZB": "ECB"}.get(n, n) for n in namen[:2]]
+        treffer += _google_news(" ".join(f'"{n}"' for n in en_namen) + " (analyst OR analysts OR economists) when:4d",
+                                False, 25)
+        themen = themen + [n.lower() for n in en_namen]
+
+    # Nur Überschriften, die zum Thema gehören UND eine Einschätzung enthalten (Analyst, Bank erwartet ...)
+    begriffe = [w.lower() for w in namen + themen]
+    gesehen, ergebnis = {klein}, []
+    for t in treffer:
+        tl = t["titel"].lower()
+        if tl in gesehen or not _EINSCHAETZUNG.search(t["titel"]) or not any(b in tl for b in begriffe):
+            continue
+        gesehen.add(tl)
+        ergebnis.append(t)
+    return sorted(ergebnis, key=lambda x: not bewertung.ist_serioes(x["quelle"]))[:8]
+
+
+_AKTEURE = ["Fed", "Federal Reserve", "EZB", "ECB", "Bank of Japan", "Bank of England", "Bank of Canada",
+            "Powell", "Lagarde", "Warsh", "Trump", "China", "Iran", "Israel", "Russland", "Russia", "Ukraine",
+            "Opec", "Taiwan", "Japan", "Hormus", "Hormuz", "Treasury", "Bund", "Dollar", "Euro", "Gold",
+            "Öl", "oil", "Bitcoin"]
+
+
+_EINSCHAETZUNG = re.compile(
+    r"analyst|economist|strateg|forecast|expects?\b|predict|outlook|warns|"
+    r"analysten|ökonom|volkswirt|experte|erwartet|prognos|rechnet|sieht|warnt|einschätzung|"
+    r"goldman|jpmorgan|morgan stanley|citi|bofa|bank of america|ubs|barclays|deutsche bank|commerzbank|"
+    r"wells fargo|jefferies|bernstein|hsbc|nomura|\bing\b|dz bank|helaba|lbbw",
+    re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------
@@ -313,17 +446,87 @@ def nachrichten_liste(eintraege, mit_stufe=False):
         if mit_stufe:
             farbe = NEGATIV if n["stufe"] == 3 else "#D97706"
             punkt = f'<span class="punkt" style="background:{farbe}"></span>'
-        meta = n.get("quelle") or ""
-        if n.get("quellen"):
-            anzahl = len(n["quellen"].split("|"))
-            if anzahl > 1:
-                meta += f" und {anzahl - 1} weitere"
-        if n.get("zeit"):
-            zeit = n["zeit"] if isinstance(n["zeit"], datetime) else datetime.fromtimestamp(n["zeit"])
-            meta += f" · {zeit:%d.%m. %H:%M}"
+        meta = _meta_text(n)
         teile.append(f'<div class="zeile">{punkt}<a href="{html.escape(n["link"])}" target="_blank">'
                      f'{html.escape(n["titel"])}</a><div class="meta">{html.escape(meta)}</div></div>')
     st.markdown("".join(teile), unsafe_allow_html=True)
+
+
+def _meta_text(n):
+    meta = n.get("quelle") or ""
+    if n.get("quellen"):
+        anzahl = len(n["quellen"].split("|"))
+        if anzahl > 1:
+            meta += f" und {anzahl - 1} weitere"
+    if n.get("zeit"):
+        zeit = n["zeit"] if isinstance(n["zeit"], datetime) else datetime.fromtimestamp(n["zeit"])
+        meta += f" · {zeit:%d.%m. %H:%M}"
+    return meta
+
+
+def kurz_analyse(kuerzel, name):
+    """Kompakte Analysten-Sicht auf eine Firma (für den Analysten-Knopf)."""
+    a = analyse(kuerzel, name)
+    emp = (a.get("empfehlungen") or {}).get("jetzt")
+    st.markdown(f"**{html.escape(name)}** · {kuerzel}")
+    if emp and sum(emp.values()):
+        analysten_balken(emp)
+    z = a.get("kursziele")
+    if z:
+        abstand = (z["mean"] - z["current"]) / z["current"] * 100
+        st.caption(f"Kursziel Ø {euro(z['mean'])} ({aktien.prozent(abstand)} zum Kurs), "
+                   f"Spanne {euro(z['low'])} bis {euro(z['high'])}")
+    aenderungen = a.get("aenderungen") or []
+    for x in aenderungen[:4]:
+        text = f"{x['datum']:%d.%m.} {x['firma']}: {x['art'].lstrip('⬆⬇ ')}"
+        if x.get("nach"):
+            text += f" '{x['nach']}'"
+        if x.get("ziel_neu"):
+            text += f", Ziel {euro(x['ziel_neu'], 0)}"
+        st.caption(text)
+    if not emp and not z and not aenderungen:
+        st.caption("Keine Analystendaten verfügbar")
+    if st.button("Alles zu dieser Aktie", key=f"zur_aktie_{kuerzel}", icon=":material/arrow_forward:"):
+        aktie_oeffnen(kuerzel, name)
+
+
+@st.dialog("Was Analysten sagen", width="large")
+def analysten_dialog(titel):
+    st.markdown(f"**{html.escape(titel)}**")
+    firmen = firmen_in_titel(titel)
+    if firmen:
+        st.markdown("##### Einschätzungen zu den genannten Firmen")
+        with st.spinner("Hole Analystendaten ..."):
+            for kuerzel, name in firmen:
+                kurz_analyse(kuerzel, name)
+                st.write("")
+    st.markdown("##### Stimmen von Analysten und Ökonomen zum Thema")
+    with st.spinner("Suche Einschätzungen ..."):
+        stimmen = stimmen_zur_meldung(titel)
+    if stimmen:
+        nachrichten_liste(stimmen)
+    else:
+        st.caption("Zu diesem Thema wurden in den letzten Tagen keine Analysten-Einschätzungen gefunden")
+    stand("Yahoo Finance, dpa-AFX und Google News, 4 Tage")
+    st.caption("Nur Informationen, keine Anlageberatung")
+
+
+def nachrichten_mit_knopf(eintraege, schluessel):
+    """Nachrichtenliste, bei der neben jeder Meldung ein Analysten-Knopf steht."""
+    for i, n in enumerate(eintraege):
+        text, knopf = st.columns([5, 1], vertical_alignment="center")
+        farbe = NEGATIV if n.get("stufe") == 3 else "#D97706"
+        text.markdown(f'<div class="zeile-k"><span class="punkt" style="background:{farbe}"></span>'
+                      f'<a href="{html.escape(n["link"])}" target="_blank">{html.escape(n["titel"])}</a>'
+                      f'<div class="meta">{html.escape(_meta_text(n))}</div></div>', unsafe_allow_html=True)
+        if knopf.button("Analysten", key=f"{schluessel}_{i}", icon=":material/insights:", type="tertiary"):
+            analysten_dialog(n["titel"])
+
+
+def aktie_oeffnen(kuerzel, name=None):
+    st.session_state["auswahl"] = (kuerzel, name)
+    st.session_state["suchtext"] = ""
+    st.switch_page(SEITE_SUCHE)
 
 
 def kurs_chart(df, hoehe=320):
@@ -392,10 +595,18 @@ def detail(kuerzel, name=None):
 
     kurs = info.get("regularMarketPrice") or info.get("currentPrice")
     vorher = info.get("regularMarketPreviousClose") or info.get("previousClose")
-    if kurs:
-        aenderung = (kurs - vorher) / vorher * 100 if vorher else None
+    aenderung = (kurs - vorher) / vorher * 100 if kurs and vorher else None
+
+    a, suchname = None, name
+    if art == "EQUITY":
+        suchname = pflichtmeldungen.kurzname(name) if deutsch else name
+        with st.spinner("Hole Analysten- und Quartalsdaten ..."):
+            a = analyse(kuerzel, suchname)
+        das_wichtigste(info, a, kurs, aenderung, waehrung)
+    elif kurs:
         st.metric("Kurs", f"{euro(kurs)} {waehrung}",
                   f"{aktien.prozent(aenderung)} zum Vortag" if aenderung is not None else None)
+
     zeitraum = st.segmented_control("Zeitraum", list(ZEITRAEUME), default="1 Jahr", label_visibility="collapsed",
                                     key=f"zeitraum_{kuerzel}") or "1 Jahr"
     kurs_chart(kursverlauf(kuerzel, *ZEITRAEUME[zeitraum]))
@@ -404,28 +615,81 @@ def detail(kuerzel, name=None):
     if art == "ETF" or art == "MUTUALFUND":
         etf_ansicht(kuerzel, info, name)
     elif art == "EQUITY":
-        aktien_ansicht(kuerzel, info, name, deutsch)
+        aktien_ansicht(kuerzel, info, suchname, deutsch, a)
     else:
         st.subheader("Nachrichten")
         news = firmen_news(name, deutsch)
         nachrichten_liste(news) if news else st.caption("Keine Nachrichten in den letzten 7 Tagen")
 
 
-def aktien_ansicht(kuerzel, info, name, deutsch):
-    s = st.columns(4)
-    kennzahl(s[0], "Börsenwert", aktien.gross(info["marketCap"]) if info.get("marketCap") else "–")
-    kennzahl(s[1], "KGV", euro(info.get("trailingPE"), 1) if info.get("trailingPE") else "–")
-    dividende = info.get("dividendYield")
-    kennzahl(s[2], "Dividendenrendite", f"{euro(dividende, 2)} %" if dividende else "–")
+BRANCHEN = {"Technology": "Technologie", "Financial Services": "Finanzen", "Healthcare": "Gesundheit",
+            "Industrials": "Industrie", "Consumer Cyclical": "Konsum (zyklisch)", "Energy": "Energie",
+            "Communication Services": "Kommunikation", "Consumer Defensive": "Konsum (Basis)",
+            "Basic Materials": "Rohstoffe", "Utilities": "Versorger", "Real Estate": "Immobilien"}
+
+
+def das_wichtigste(info, a, kurs, aenderung, waehrung):
+    """Die wichtigsten Fakten auf einen Blick, als Karte ganz oben."""
+    felder = []
+    if kurs:
+        farbe = POSITIV if (aenderung or 0) >= 0 else NEGATIV
+        zusatz = f'<div class="k-zusatz" style="color:{farbe}">{aktien.prozent(aenderung)} zum Vortag</div>' \
+            if aenderung is not None else ""
+        felder.append(("Kurs", f"{euro(kurs)} {waehrung}", zusatz))
+    emp = (a.get("empfehlungen") or {}).get("jetzt")
+    if emp and sum(emp.values()):
+        gesamt = sum(emp.values())
+        felder.append(("Analysten", f"{emp['kaufen']} von {gesamt} Kaufen",
+                       f'<div class="k-zusatz">{emp["halten"]} Halten · {emp["verkaufen"]} Verkaufen</div>'))
+    z = a.get("kursziele")
+    if z:
+        abstand = (z["mean"] - z["current"]) / z["current"] * 100
+        felder.append(("Kursziel Ø", euro(z["mean"]),
+                       f'<div class="k-zusatz">{aktien.prozent(abstand)} zum Kurs</div>'))
+    if a.get("naechste_zahlen"):
+        tage = (a["naechste_zahlen"] - date.today()).days
+        felder.append(("Nächste Zahlen", f"{a['naechste_zahlen']:%d.%m.%Y}", f'<div class="k-zusatz">in {tage} Tagen</div>'))
+    if a.get("quartale"):
+        q = a["quartale"][-1]
+        ergebnis = "besser als erwartet" if q["eps"] > q["erwartung"] else \
+            "schlechter als erwartet" if q["eps"] < q["erwartung"] else "wie erwartet"
+        abw = f" ({aktien.prozent(q['ueberraschung'])})" if q["ueberraschung"] is not None else ""
+        felder.append(("Letzte Zahlen", f"{q['quartal']:%m/%Y}", f'<div class="k-zusatz">{ergebnis}{abw}</div>'))
+    if info.get("marketCap"):
+        felder.append(("Börsenwert", aktien.gross(info["marketCap"]), ""))
+    if info.get("trailingPE"):
+        felder.append(("KGV", euro(info["trailingPE"], 1), '<div class="k-zusatz">Kurs ÷ Gewinn je Aktie</div>'))
+    if info.get("dividendYield"):
+        felder.append(("Dividende", f"{euro(info['dividendYield'], 2)} %", '<div class="k-zusatz">Rendite pro Jahr</div>'))
     if info.get("fiftyTwoWeekLow"):
-        kennzahl(s[3], "52 Wochen", f"{euro(info['fiftyTwoWeekLow'])} – {euro(info['fiftyTwoWeekHigh'])}")
+        felder.append(("52 Wochen", f"{euro(info['fiftyTwoWeekLow'], 0)} – {euro(info['fiftyTwoWeekHigh'], 0)}",
+                       '<div class="k-zusatz">Tiefst- und Höchstkurs</div>'))
+    if info.get("sector"):
+        felder.append(("Branche", BRANCHEN.get(info["sector"], info["sector"]), ""))
 
-    suchname = pflichtmeldungen.kurzname(name) if deutsch else name
-    with st.spinner("Hole Analysten- und Quartalsdaten ..."):
-        a = analyse(kuerzel, suchname)
+    st.markdown("##### Das Wichtigste")
+    st.markdown('<div class="karte">' + "".join(
+        f'<div><div class="k-label">{label}</div><div class="k-wert">{html.escape(wert)}</div>{zusatz}</div>'
+        for label, wert, zusatz in felder) + "</div>", unsafe_allow_html=True)
+    if info.get("longBusinessSummary"):
+        with st.expander("Was macht die Firma? (Beschreibung von Yahoo, englisch)"):
+            st.write(info["longBusinessSummary"])
+            if info.get("website"):
+                st.caption(info["website"])
 
-    tab_ana, tab_zahlen, tab_insider, tab_news = st.tabs(["Analysten", "Quartalszahlen", "Insider und Großanleger",
-                                                          "Nachrichten"])
+
+def aktien_ansicht(kuerzel, info, suchname, deutsch, a):
+    tab_ana, tab_berichte, tab_zahlen, tab_insider, tab_news = st.tabs(
+        ["Analysten", "Analystenberichte", "Quartalszahlen", "Insider und Großanleger", "Nachrichten"])
+
+    with tab_berichte:
+        st.caption("Schlagzeilen zu Hoch- und Herabstufungen, Kurszielen und Analysten-Kommentaren der "
+                   "letzten 30 Tage. Seriöse Verlage stehen oben.")
+        with st.spinner("Suche Analystenberichte ..."):
+            berichte = analystenberichte(suchname)
+        nachrichten_liste(berichte) if berichte else st.caption("Keine Analystenberichte gefunden")
+        stand("Google News, deutsch und englisch, 30 Tage")
+
     with tab_ana:
         links, rechts = st.columns([3, 2], gap="large")
         with links:
@@ -606,25 +870,35 @@ def etf_ansicht(kuerzel, info, name):
 def seite_ueberblick():
     st.title(f"Überblick, {datetime.now():%d.%m.%Y}")
 
+    with st.form("schnellsuche", border=False):
+        feld, knopf = st.columns([5, 1], vertical_alignment="bottom")
+        text = feld.text_input("Aktie oder ETF suchen", placeholder="z. B. Nvidia, SAP, MSCI World")
+        if knopf.form_submit_button("Suchen", icon=":material/search:", use_container_width=True) and text.strip():
+            st.session_state["suchtext"] = text.strip()
+            st.session_state["auswahl"] = None
+            st.switch_page(SEITE_SUCHE)
+
     kurse = tageskurse(tuple(UEBERBLICK_WERTE))
-    spalten = st.columns(len(UEBERBLICK_WERTE))
-    for spalte, (k, name) in zip(spalten, UEBERBLICK_WERTE.items()):
+    kacheln = []
+    for k, name in UEBERBLICK_WERTE.items():
         wert = kurse.get(k)
         if wert:
             kurs, prozent, _ = wert
-            spalte.metric(name, euro(kurs, 4 if k == "EURUSD=X" else 0 if kurs > 1000 else 2),
-                          f"{aktien.prozent(prozent)} zum Vortag")
-        else:
-            spalte.metric(name, "–")
-    stand("Yahoo Finance, ca. 15 Min. verzögert")
+            farbe = POSITIV if prozent >= 0 else NEGATIV
+            zahl = euro(kurs, 4 if k == "EURUSD=X" else 0 if kurs > 1000 else 2)
+            kacheln.append(f'<div><div class="k-label">{name}</div><div class="k-wert">{zahl}</div>'
+                           f'<div class="k-zusatz" style="color:{farbe}">{aktien.prozent(prozent)}</div></div>')
+    st.markdown('<div class="kurse">' + "".join(kacheln) + "</div>", unsafe_allow_html=True)
+    stand("Yahoo Finance, ca. 15 Min. verzögert, Veränderung zum Vortag")
 
     links, rechts = st.columns([2, 1], gap="large")
     with links:
         st.subheader("Wichtigste Nachrichten, 24 Stunden")
+        st.caption("Tipp: „Analysten“ neben einer Meldung zeigt, was Analysten dazu sagen")
         with st.spinner("Lese die Nachrichtenquellen ..."):
             news, zeit = nachrichten_lage()
         if news:
-            nachrichten_liste(news[:12], mit_stufe=True)
+            nachrichten_mit_knopf(news[:12], "news")
         else:
             st.caption("Keine wichtigen Ereignisse")
         st.markdown(f'<div class="meta"><span class="punkt" style="background:{NEGATIV}"></span>Sofort-Alarm'
@@ -675,6 +949,13 @@ def seite_suche():
     if auswahl:
         st.divider()
         detail(*auswahl)
+    elif not text:
+        st.caption("Oder direkt eine Aktie aus deiner Watchlist öffnen:")
+        knoepfe = st.columns(4)
+        for i, (k, name) in enumerate(watchlist()):
+            if knoepfe[i % 4].button(name, key=f"wl_{k}", use_container_width=True):
+                st.session_state["auswahl"] = (k, name)
+                st.rerun()
 
 
 def seite_watchlist():
@@ -763,19 +1044,24 @@ def seite_archiv():
 anmelden()
 watchlist()  # setzt die Watchlist für die Bewertung
 
+SEITE_SUCHE = st.Page(seite_suche, title="Suche", icon=":material/search:", url_path="suche")
 seiten = [
     st.Page(seite_ueberblick, title="Überblick", icon=":material/dashboard:", url_path="ueberblick", default=True),
-    st.Page(seite_suche, title="Suche", icon=":material/search:", url_path="suche"),
+    SEITE_SUCHE,
     st.Page(seite_watchlist, title="Watchlist", icon=":material/bookmark:", url_path="watchlist"),
     st.Page(seite_archiv, title="Archiv", icon=":material/inventory_2:", url_path="archiv"),
 ]
-with st.sidebar:
-    st.markdown("**Markt-Radar**")
-    st.caption("Fakten zu Märkten, Aktien und ETFs")
-seite = st.navigation(seiten)
+seite = st.navigation(seiten, position="top")  # Menü oben (PC)
+
+# Auf dem Handy versteckt Streamlit das Menü – deshalb dort eine eigene Leiste oben
+with st.container(key="menue"):
+    for spalte, s in zip(st.columns(len(seiten)), seiten):
+        spalte.page_link(s, label=s.title, icon=s.icon)
 seite.run()
-with st.sidebar:
-    st.caption("Nur Informationen, keine Anlageberatung. Kurse ca. 15 Min. verzögert.")
-    if st.button("Daten neu laden", icon=":material/refresh:"):
-        st.cache_data.clear()
-        st.rerun()
+
+st.divider()
+fuss, neu = st.columns([4, 1], vertical_alignment="center")
+fuss.caption("Markt-Radar · Nur Informationen, keine Anlageberatung · Kurse ca. 15 Min. verzögert")
+if neu.button("Daten neu laden", icon=":material/refresh:", type="tertiary"):
+    st.cache_data.clear()
+    st.rerun()
