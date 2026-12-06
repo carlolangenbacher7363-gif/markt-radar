@@ -15,6 +15,41 @@ DEUTSCH = re.compile(r"[äöüß]|\b(der|das|und|nach|für|mit|wegen|nicht|sich|
 
 _merker = {}  # schon übersetzte Texte (damit nichts doppelt angefragt wird)
 
+# Typische Fehler der Maschinen-Übersetzung bei Börsen-Fachwörtern -> richtige Fachbegriffe
+GLOSSAR = [
+    (r"\bPreisziel(e|s|en)?\b", r"Kursziel\1"),
+    (r"\bAnalystenanruf(e|en)?\b", "Analysten-Einschätzungen"),
+    (r"\b(Gewinn|Ertrags|Einnahmen)aufruf(e|s)?\b", "Telefonkonferenz zu den Zahlen"),
+    (r"\b(Gewinn|Ertrags)bericht(e|s)?\b", "Quartalszahlen"),
+    (r"\bGewinnsaison\b", "Berichtssaison"),
+    (r"\bLagerbestand\b(?= (steigt|fällt|springt|stürzt|legt|verliert))", "Aktie"),
+    (r"\b(Die|die) Lager\b(?= (steigt|fällt|springt|stürzt|legt|verliert|klettert|rutscht))", r"\1 Aktie"),
+    (r"\bLager (steigt|fällt|springt|stürzt|klettert|rutscht)\b", r"Aktie \1"),
+    (r"\bAktienlager\b", "Aktien"),
+    (r"\bAnleitung\b", "Prognose"),
+    (r"\bLeitfaden\b", "Prognose"),
+    (r"\bÜbergewicht(ung)?\b", "Übergewichten"),
+    (r"\bUntergewicht(ung)?\b", "Untergewichten"),
+    (r"\bGleichgewicht(ung)?\b", "Neutral gewichten"),
+    (r"\bAufwertung(en)?\b(?= (auf|von|durch))", r"Hochstufung\1"),
+    (r"\bAbwertung(en)?\b(?= (auf|von|durch))", r"Herabstufung\1"),
+    (r"\bEinkaufsmanagerindex\b", "Einkaufsmanagerindex"),
+    (r"\bFederal Reserve\b", "US-Notenbank Fed"),
+    (r"\bFed-Stuhl\b", "Fed-Chef"),
+    (r"\bFinanzministerium-Renditen\b", "Renditen der US-Staatsanleihen"),
+    (r"\bSchatzrenditen\b", "Renditen der US-Staatsanleihen"),
+    (r"\bBärenmarkt\b", "Bärenmarkt"),
+    (r"\bKurs-Gewinn\b", "Kurs-Gewinn"),
+]
+_GLOSSAR = [(re.compile(muster), ersatz) for muster, ersatz in GLOSSAR]
+
+
+def fachbegriffe(text):
+    """Bessert typische Übersetzungsfehler aus ('Preisziel' -> 'Kursziel')."""
+    for muster, ersatz in _GLOSSAR:
+        text = muster.sub(ersatz, text)
+    return text
+
 
 def paket_uebersetzen(texte):
     """Übersetzt mehrere Texte in einer Anfrage. Bei Fehlern kommen die Originale zurück."""
@@ -40,7 +75,7 @@ def auf_deutsch(texte, paket_funktion=None):
     for i in range(0, len(offen), 25):  # in Paketen, damit die Anfrage nicht zu groß wird
         paket = offen[i:i + 25]
         # nur echte Übersetzungen merken – ist der Dienst kurz weg, wird es beim nächsten Mal neu versucht
-        _merker.update((o, u) for o, u in zip(paket, paket_funktion(tuple(paket))) if u != o)
+        _merker.update((o, fachbegriffe(u)) for o, u in zip(paket, paket_funktion(tuple(paket))) if u != o)
     return [(_merker.get(t, t), _merker.get(t, t) != t) for t in texte]
 
 

@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 
+import archiv
 import einstellungen
 
 WATCHLIST_DATEI = Path(__file__).parent / "watchlist.txt"
@@ -34,7 +35,11 @@ def _watchlist_text():
 
 
 def watchlist_laden():
-    """Gibt die Watchlist als Liste wie [("NVDA", "Nvidia"), ...] zurück."""
+    """Gibt die Watchlist als Liste wie [("NVDA", "Nvidia"), ...] zurück.
+    Wurde sie in der App geändert (und in Telegram bestätigt), gilt diese Version."""
+    geaendert = archiv.einstellungen_lesen()
+    if geaendert and geaendert.get("watchlist"):
+        return [tuple(x) for x in geaendert["watchlist"]]
     eintraege = []
     for zeile in _watchlist_text().splitlines():
         zeile = zeile.strip()

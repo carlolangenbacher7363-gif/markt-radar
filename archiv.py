@@ -68,6 +68,32 @@ def merken(art, titel, html_text):
         print(f"  ! Archiv: {fehler.__class__.__name__}")
 
 
+def einstellungen_lesen():
+    """Die in der App geänderten (und in Telegram bestätigten) Einstellungen oder None."""
+    if not ist_aktiv():
+        return None
+    try:
+        return _laden().get("einstellungen")
+    except Exception as fehler:
+        print(f"  ! Archiv: {fehler.__class__.__name__}")
+        return None
+
+
+def einstellungen_speichern(einstellungen):
+    """Speichert Watchlist und Kursalarme. Gibt True zurück, wenn es geklappt hat."""
+    if not ist_aktiv():
+        return False
+    try:
+        daten = _laden()
+        daten["einstellungen"] = einstellungen
+        daten["watchlist"] = einstellungen.get("watchlist", daten.get("watchlist", []))
+        _speichern(daten)
+        return True
+    except Exception as fehler:
+        print(f"  ! Archiv: {fehler.__class__.__name__}")
+        return False
+
+
 def watchlist_merken(watchlist):
     """Die Watchlist steht mit im verschlüsselten Archiv, damit die Plattform sie kennt.
     Die Datei wird nur neu geschrieben, wenn sich etwas geändert hat."""

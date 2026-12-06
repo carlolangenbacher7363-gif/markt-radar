@@ -8,9 +8,10 @@
 #
 #  Inhalt:
 #   1. Indizes am letzten Handelstag (DAX, S&P 500, Nasdaq)
-#   2. Wichtigste Nachrichten der letzten 24 Stunden (Stufe 2 und 3)
-#   3. Deine Watchlist: Zahlen gemeldet? Neue Analysten-Änderungen?
-#   4. Quartalszahlen der nächsten 14 Tage
+#   2. Wirtschaftstermine heute (Fed, EZB, Inflation ...), montags die ganze Woche
+#   3. Wichtigste Nachrichten der letzten 24 Stunden (nur seriöse Quellen)
+#   4. Deine Watchlist: Zahlen gemeldet? Neue Analysten-Änderungen?
+#   5. Quartalszahlen der nächsten 14 Tage
 #   Montags zusätzlich: ausführliche Analyse jeder Watchlist-Aktie
 # =====================================================================
 import os
@@ -20,6 +21,7 @@ from datetime import date, datetime, timedelta
 
 import aktien
 import einstellungen
+import fakten
 import markt
 import speicher
 import telegram_bot
@@ -29,16 +31,38 @@ WOCHENTAGE_LANG = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "S
 
 
 def _top_nachrichten(db):
-    """Pro Ereignis die am besten bewertete Meldung der letzten 24 Std. (nur Stufe 2 und 3)."""
+    """Pro Ereignis die am besten bewertete Meldung der letzten 24 Std. (nur Stufe 2 und 3),
+    und zwar nur von seriösen Verlagen oder offiziellen Stellen."""
     grenze = time.time() - 24 * 3600
-    return db.execute("""
-        SELECT m.titel, m.link, m.quelle, MAX(m.punkte) AS punkte, MAX(m.stufe) AS stufe, e.quellen
+    zeilen = db.execute("""
+        SELECT m.titel, m.link, m.quelle, m.punkte, m.stufe, m.ereignis_id, e.quellen
         FROM meldungen m JOIN ereignisse e ON e.id = m.ereignis_id
         WHERE m.zeit > ? AND m.stufe >= 2
-        GROUP BY m.ereignis_id
-        ORDER BY stufe DESC, punkte DESC
-        LIMIT ?
-    """, (grenze, einstellungen.BERICHT_MAX_NEWS)).fetchall()
+        ORDER BY m.stufe DESC, m.punkte DESC
+    """, (grenze,)).fetchall()
+    beste = {}
+    for z in zeilen:
+        if fakten.ist_serioes(z["quelle"]):
+            beste.setdefault(z["ereignis_id"], z)
+    return list(beste.values())[:einstellungen.BERICHT_MAX_NEWS]
+
+
+def termine_abschnitt(e, fett, heute=None):
+    """Wirtschaftstermine heute (montags: ganze Woche). Leerer Text, wenn keine da sind."""
+    heute = heute or date.today()
+    montag = heute.weekday() == 0
+    termine = [t for t in fakten.wirtschaftstermine()
+               if (t["zeit"].date() >= heute if montag else t["zeit"].date() == heute)]
+    if not termine:
+        return ""
+    zeilen = [fett("Wichtige Wirtschaftstermine " + ("diese Woche" if montag else "heute"))]
+    for t in termine[:12]:
+        zeit = f"{aktien.WOCHENTAGE[t['zeit'].weekday()]} {t['zeit']:%H:%M}" if montag else f"{t['zeit']:%H:%M}"
+        zusatz = ""
+        if t["prognose"] or t["vorher"]:
+            zusatz = f" (erwartet {t['prognose'] or '–'}, vorher {t['vorher'] or '–'})"
+        zeilen.append(e(f"🗓 {zeit} {t['land']}: {t['titel']}{zusatz}"))
+    return "\n".join(zeilen)
 
 
 def abschnitte_erstellen(db, html=False, aktien_daten=None):
@@ -58,7 +82,15 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
         zeilen.append(e(f"{pfeil} {name}: {aktien.zahl(schluss, 0)} ({aktien.prozent(prozent)}) – {tag:%d.%m.}"))
     abschnitte.append("\n".join(zeilen))
 
-    # 2. Nachrichten
+    # 2. Wirtschaftstermine (ein Fehler hier darf nie den ganzen Bericht verhindern)
+    try:
+        termine = termine_abschnitt(e, fett, heute)
+        if termine:
+            abschnitte.append(termine)
+    except Exception as fehler:
+        print(f"  ! Wirtschaftstermine: {fehler.__class__.__name__}")
+
+    # 3. Nachrichten
     news = _top_nachrichten(db)
     zeilen = [fett("Wichtigste Nachrichten (24 Std.)")]
     if not news:
@@ -74,7 +106,7 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
             zeilen.append(f"{symbol} {titel} ({quellen_text})")
     abschnitte.append("\n".join(zeilen))
 
-    # 3. Watchlist: nur das NEUE seit dem letzten Bericht
+    # 4. Watchlist: nur das NEUE seit dem letzten Bericht
     daten = aktien_daten or aktien.daten_holen()
     seit = heute - timedelta(days=3 if heute.weekday() == 0 else 1)  # montags: seit Freitag
     zeilen = [fett("Deine Watchlist – was ist neu?")]
@@ -99,14 +131,14 @@ def abschnitte_erstellen(db, html=False, aktien_daten=None):
                     text += f", Ziel {aktien.zahl(x['ziel_neu'], 0)}"
                 neues.append(text)
         if a["naechste_zahlen"] and (a["naechste_zahlen"] - heute).days <= 3:
-            neues.append(f"📅 Zahlen am {a['naechste_zahlen']:%d.%m.}")
+            neues.append(f"📅 Zahlen am {a['naechste_zahlen']:%d.%m.}" + (" (geschätzt)" if a.get("termin_geschaetzt") else ""))
         if neues:
             zeilen.append(e(f"{a['name']}: " + "; ".join(neues)))
     if len(zeilen) == 1:
         zeilen.append(e("Nichts Neues."))
     abschnitte.append("\n".join(zeilen))
 
-    # 4. Earnings-Kalender
+    # 5. Earnings-Kalender
     abschnitte.append(aktien.kalender_als_text(daten["termine"], daten["namen"], html))
 
     # Montags: ausführliche Analyse

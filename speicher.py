@@ -111,6 +111,15 @@ def merker_setzen(db, schluessel):
     db.execute("INSERT OR IGNORE INTO merker VALUES (?, ?)", (schluessel, time.time()))
 
 
+def merker_erneuern(db, schluessel):
+    """Setzt den Merker oder frischt seine Zeit auf (damit aufraeumen ihn nicht löscht)."""
+    db.execute("INSERT OR REPLACE INTO merker VALUES (?, ?)", (schluessel, time.time()))
+
+
+def merker_loeschen(db, schluessel):
+    db.execute("DELETE FROM merker WHERE schluessel = ?", (schluessel,))
+
+
 def aufraeumen(db, tage=30):
     """Löscht Meldungen, die älter als X Tage sind, damit die Datei klein bleibt."""
     grenze = time.time() - tage * 86400

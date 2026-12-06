@@ -11,6 +11,7 @@
 #   Archiv     – alle Telegram-Nachrichten zum Nachlesen
 #  Nur Fakten, keine Kauf- oder Verkaufsempfehlungen.
 # =====================================================================
+import copy
 import hashlib
 import hmac
 import html
@@ -35,7 +36,9 @@ import aktien  # noqa: E402  (nach load_dotenv, damit die Einstellungen greifen)
 import archiv  # noqa: E402
 import bewertung  # noqa: E402
 import einstellungen  # noqa: E402
+import fakten  # noqa: E402
 import pflichtmeldungen  # noqa: E402
+import steuerung  # noqa: E402
 import uebersetzer  # noqa: E402
 
 st.set_page_config(page_title="Markt-Radar", page_icon=":material/monitoring:", layout="wide")
@@ -244,24 +247,53 @@ def nachrichten_lage():
     import speicher
     db = speicher.verbinden(":memory:")
     radar.nachrichten_durchlauf(db, alarme_erlaubt=False)
-    zeilen = db.execute("""
-        SELECT m.titel, m.link, m.quelle, m.zeit, MAX(m.punkte) AS punkte, MAX(m.stufe) AS stufe, e.quellen
+    # je Ereignis die beste Meldung eines SERIÖSEN Verlags (Clickbait und Unbekannte fallen weg)
+    beste = {}
+    for z in db.execute("""
+        SELECT m.titel, m.link, m.quelle, m.zeit, m.punkte, m.stufe, m.ereignis_id, e.quellen
         FROM meldungen m JOIN ereignisse e ON e.id = m.ereignis_id
-        WHERE m.stufe >= 2
-        GROUP BY m.ereignis_id
-        ORDER BY stufe DESC, punkte DESC
-        LIMIT 20
-    """).fetchall()
-    return [dict(z) for z in zeilen], datetime.now()
+        WHERE m.stufe >= 2 ORDER BY m.stufe DESC, m.punkte DESC
+    """).fetchall():
+        if fakten.ist_serioes(z["quelle"]):
+            beste.setdefault(z["ereignis_id"], dict(z))
+    return list(beste.values())[:20], datetime.now()
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def kalender(watchlist_kuerzel):
+    """[(datum, kuerzel, name, geschaetzt), ...] für die nächsten 14 Tage."""
     alle = list(dict.fromkeys(list(watchlist_kuerzel) + einstellungen.KALENDER_AKTIEN))
     termine = aktien.earnings_kalender(alle)
     with ThreadPoolExecutor(max_workers=8) as pool:
         namen = list(pool.map(aktien.firmenname, [k for _, k in termine]))
-    return [(d, k, n) for (d, k), n in zip(termine, namen)], datetime.now()
+    return [(d, k, n, aktien.ist_geschaetzt(k)) for (d, k), n in zip(termine, namen)], datetime.now()
+
+
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def wirtschaftskalender():
+    return fakten.wirtschaftstermine(mit_mittel=True), datetime.now()
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def etf_steckbrief(kuerzel, name):
+    return fakten.etf_details(kuerzel, name)
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def trefferquote(kuerzel):
+    try:
+        t = yf.Ticker(kuerzel)
+        return fakten.trefferquote(t.upgrades_downgrades, t.history(start="2012-01-01", auto_adjust=False))
+    except Exception:
+        return None, []
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def jahreszahlen(kuerzel):
+    try:
+        return fakten.jahreszahlen(yf.Ticker(kuerzel).income_stmt)
+    except Exception:
+        return []
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -386,11 +418,11 @@ def firmen_news(name, deutsch):
 @st.cache_data(ttl=1800, show_spinner=False)
 def analystenberichte(name):
     """Schlagzeilen über Analysten-Einschätzungen (Hoch-/Herabstufungen, Kursziele), deutsch + englisch."""
-    de = _google_news(f'"{name}" (Analyst OR Analysten OR Kursziel OR hochgestuft OR abgestuft) when:30d', True, 10)
-    en = _google_news(f'"{name}" (analyst OR "price target" OR upgrade OR downgrade) when:30d', False, 10)
+    de = _google_news(f'"{name}" (Analyst OR Analysten OR Kursziel OR hochgestuft OR abgestuft) when:30d', True, 40)
+    en = _google_news(f'"{name}" (analyst OR "price target" OR upgrade OR downgrade) when:30d', False, 40)
     alle = sorted(de + en, key=lambda x: x["zeit"] or datetime.min, reverse=True)
-    # seriöse Verlage nach oben, innerhalb davon nach Datum
-    return sorted(alle, key=lambda x: not bewertung.ist_serioes(x["quelle"]))[:15]
+    # nur seriöse Verlage und Fachseiten (kein Seeking Alpha, Motley Fool, BigGo ...)
+    return [x for x in alle if fakten.ist_serioes(x["quelle"])][:15]
 
 
 # Große Firmen -> Kürzel (für den Analysten-Knopf neben den Nachrichten)
@@ -508,18 +540,44 @@ def _meta_text(n):
     return meta
 
 
+def analysten_sicht(a):
+    """Welche Analysten-Zahlen zeigen wir? Bevorzugt die AKTUELLEN Einschätzungen (90 Tage, je Bank
+    die neueste). Nur wenn es die nicht gibt, die Yahoo-Monatszählung.
+    Gibt (zaehler, quellen_text, ziel) zurück; ziel = {wert, min, max, abstand, anzahl} oder None."""
+    akt = a.get("aktuell") or {}
+    kurs = a.get("kurs")
+    if akt.get("anzahl"):
+        zaehler = {k: akt[k] for k in ("kaufen", "halten", "verkaufen")}
+        text = (f"{akt['anzahl']} Banken, je Bank die neueste Einschätzung der letzten "
+                f"{fakten.AKTUELL_TAGE} Tage · {a.get('aktuell_quelle')}")
+        ziel = None
+        if akt.get("ziel_median"):
+            ziel = {"wert": akt["ziel_median"], "min": akt["ziel_min"], "max": akt["ziel_max"],
+                    "anzahl": akt["ziele_anzahl"],
+                    "abstand": (akt["ziel_median"] - kurs) / kurs * 100 if kurs else None}
+        return zaehler, text, ziel
+    emp = (a.get("empfehlungen") or {}).get("jetzt")
+    z = a.get("kursziele")
+    ziel = {"wert": z["mean"], "min": z["low"], "max": z["high"], "anzahl": None,
+            "abstand": (z["mean"] - z["current"]) / z["current"] * 100} if z else None
+    if emp and sum(emp.values()):
+        return emp, "Yahoo Finance, Zählung des laufenden Monats", ziel
+    return None, "", ziel
+
+
 def kurz_analyse(kuerzel, name):
     """Kompakte Analysten-Sicht auf eine Firma (für den Analysten-Knopf)."""
     a = analyse(kuerzel, name)
-    emp = (a.get("empfehlungen") or {}).get("jetzt")
     st.markdown(f"**{html.escape(name)}** · {kuerzel}")
-    if emp and sum(emp.values()):
+    emp, quelle, ziel = analysten_sicht(a)
+    if emp:
         analysten_balken(emp)
-    z = a.get("kursziele")
-    if z:
-        abstand = (z["mean"] - z["current"]) / z["current"] * 100
-        st.caption(f"Kursziel Ø {euro(z['mean'])} ({aktien.prozent(abstand)} zum Kurs), "
-                   f"Spanne {euro(z['low'])} bis {euro(z['high'])}")
+        st.caption(quelle)
+    z = ziel
+    if ziel:
+        st.caption(f"Kursziel Mitte {euro(ziel['wert'])}"
+                   + (f" ({aktien.prozent(ziel['abstand'])} zum Kurs)" if ziel["abstand"] is not None else "")
+                   + (f", Spanne {euro(ziel['min'])} bis {euro(ziel['max'])}" if ziel["min"] != ziel["max"] else ""))
     aenderungen = a.get("aenderungen") or []
     for x in aenderungen[:4]:
         text = f"{x['datum']:%d.%m.} {x['firma']}: {x['art'].lstrip('⬆⬇ ')}"
@@ -682,19 +740,20 @@ def das_wichtigste(info, a, kurs, aenderung, waehrung):
         zusatz = f'<div class="k-zusatz" style="color:{farbe}">{aktien.prozent(aenderung)} zum Vortag</div>' \
             if aenderung is not None else ""
         felder.append(("Kurs", f"{euro(kurs)} {waehrung}", zusatz))
-    emp = (a.get("empfehlungen") or {}).get("jetzt")
-    if emp and sum(emp.values()):
+    emp, _, ziel = analysten_sicht(a)
+    if emp:
         gesamt = sum(emp.values())
         felder.append(("Analysten", f"{emp['kaufen']} von {gesamt} Kaufen",
                        f'<div class="k-zusatz">{emp["halten"]} Halten · {emp["verkaufen"]} Verkaufen</div>'))
-    z = a.get("kursziele")
-    if z:
-        abstand = (z["mean"] - z["current"]) / z["current"] * 100
-        felder.append(("Kursziel Ø", euro(z["mean"]),
-                       f'<div class="k-zusatz">{aktien.prozent(abstand)} zum Kurs</div>'))
+    if ziel:
+        zusatz = f"{aktien.prozent(ziel['abstand'])} zum Kurs" if ziel["abstand"] is not None else ""
+        if ziel["anzahl"]:
+            zusatz += f" · {ziel['anzahl']} Ziele"
+        felder.append(("Kursziel Mitte", f"{euro(ziel['wert'])} {waehrung}", f'<div class="k-zusatz">{zusatz}</div>'))
     if a.get("naechste_zahlen"):
         tage = (a["naechste_zahlen"] - date.today()).days
-        felder.append(("Nächste Zahlen", f"{a['naechste_zahlen']:%d.%m.%Y}", f'<div class="k-zusatz">in {tage} Tagen</div>'))
+        zusatz = f"in {tage} Tagen" + (" · geschätzt" if a.get("termin_geschaetzt") else "")
+        felder.append(("Nächste Zahlen", f"{a['naechste_zahlen']:%d.%m.%Y}", f'<div class="k-zusatz">{zusatz}</div>'))
     if a.get("quartale"):
         q = a["quartale"][-1]
         ergebnis = "besser als erwartet" if q["eps"] > q["erwartung"] else \
@@ -726,37 +785,54 @@ def das_wichtigste(info, a, kurs, aenderung, waehrung):
 
 
 def aktien_ansicht(kuerzel, info, suchname, deutsch, a):
-    tab_ana, tab_berichte, tab_zahlen, tab_insider, tab_news = st.tabs(
-        ["Analysten", "Analystenberichte", "Quartalszahlen", "Insider und Großanleger", "Nachrichten"])
+    tab_ana, tab_berichte, tab_kennzahlen, tab_zahlen, tab_insider, tab_news = st.tabs(
+        ["Analysten", "Analystenberichte", "Kennzahlen", "Quartalszahlen", "Insider und Großanleger", "Nachrichten"])
 
     with tab_berichte:
         st.caption("Schlagzeilen zu Hoch- und Herabstufungen, Kurszielen und Analysten-Kommentaren der "
-                   "letzten 30 Tage. Seriöse Verlage stehen oben.")
+                   "letzten 30 Tage – nur von seriösen Verlagen und Fachseiten")
         with st.spinner("Suche Analystenberichte ..."):
             berichte = analystenberichte(suchname)
-        nachrichten_liste(berichte) if berichte else st.caption("Keine Analystenberichte gefunden")
-        stand("Google News, deutsch und englisch, 30 Tage")
+        nachrichten_liste(berichte) if berichte else st.caption("Keine Berichte seriöser Verlage gefunden")
+        stand("Google News, deutsch und englisch, 30 Tage, gefiltert")
+
+    with tab_kennzahlen:
+        kennzahlen_ansicht(kuerzel, info)
 
     with tab_ana:
+        emp, quelle_text, ziel = analysten_sicht(a)
         links, rechts = st.columns([3, 2], gap="large")
         with links:
-            emp = a["empfehlungen"]
-            if emp and emp["jetzt"] and sum(emp["jetzt"].values()):
-                st.markdown("**Einschätzungen der Analysten**")
-                analysten_balken(emp["jetzt"])
-                v = emp["vormonat"]
-                if v and v != emp["jetzt"]:
-                    st.caption(f"Vormonat: {v['kaufen']} Kaufen, {v['halten']} Halten, {v['verkaufen']} Verkaufen")
+            st.markdown("**Aktuelle Einschätzungen**")
+            if emp:
+                analysten_balken(emp)
+                st.caption(quelle_text)
             else:
-                st.caption("Keine Gesamt-Einschätzung verfügbar")
+                st.caption(f"Keine Einschätzungen in den letzten {fakten.AKTUELL_TAGE} Tagen gefunden")
         with rechts:
-            z = a["kursziele"]
-            if z:
-                abstand = (z["mean"] - z["current"]) / z["current"] * 100
-                st.markdown("**Kursziele**")
-                kennzahl(st, "Durchschnitt", f"{euro(z['mean'])} ({aktien.prozent(abstand)} zum Kurs)")
-                st.caption(f"Spanne {euro(z['low'])} bis {euro(z['high'])}")
-        stand("Yahoo Finance")
+            if ziel:
+                st.markdown("**Kursziel**")
+                text = euro(ziel["wert"])
+                if ziel["abstand"] is not None:
+                    text += f" ({aktien.prozent(ziel['abstand'])} zum Kurs)"
+                kennzahl(st, "Mitte (Median)" if ziel["anzahl"] else "Durchschnitt", text)
+                st.caption(f"Spanne {euro(ziel['min'])} bis {euro(ziel['max'])}"
+                           + (f" · {ziel['anzahl']} Banken mit Kursziel" if ziel["anzahl"] else ""))
+        if a.get("abweichung"):
+            st.warning(a["abweichung"], icon=":material/warning:")
+        yahoo = (a.get("empfehlungen") or {}).get("jetzt")
+        if a.get("aktuell_quelle") == "dpa-AFX" and yahoo and sum(yahoo.values()):
+            st.caption(f"Zum Vergleich Yahoo (Monatszählung): {yahoo['kaufen']} Kaufen, {yahoo['halten']} Halten, "
+                       f"{yahoo['verkaufen']} Verkaufen")
+
+        if a.get("einschaetzungen"):
+            st.markdown("**Je Bank die neueste Einschätzung**")
+            wort = {"kaufen": "Kaufen", "halten": "Halten", "verkaufen": "Verkaufen"}
+            st.dataframe(pd.DataFrame([{
+                "Datum": x["datum"].strftime("%d.%m.%Y"), "Bank": x["bank"], "Einstufung": x["rating"],
+                "Bedeutet": wort.get(x["gruppe"], "–"), "Kursziel": euro(x["ziel"], 0) if x["ziel"] else "–",
+            } for x in a["einschaetzungen"]]), hide_index=True, use_container_width=True)
+            st.caption("Ältere Einschätzungen zählen nicht mehr mit – so fallen veraltete Kursziele heraus")
 
         st.markdown("**Einzelne Änderungen**")
         if deutsch:
@@ -776,6 +852,7 @@ def aktien_ansicht(kuerzel, info, suchname, deutsch, a):
         else:
             st.caption("Keine Änderungen im Zeitraum gefunden")
         stand(quelle)
+        trefferquote_ansicht(kuerzel, deutsch)
 
     with tab_zahlen:
         links, rechts = st.columns(2, gap="large")
@@ -784,6 +861,8 @@ def aktien_ansicht(kuerzel, info, suchname, deutsch, a):
             if a["naechste_zahlen"]:
                 tage = (a["naechste_zahlen"] - date.today()).days
                 kennzahl(st, "Termin", f"{a['naechste_zahlen']:%d.%m.%Y} (in {tage} Tagen)")
+                if a.get("termin_geschaetzt"):
+                    st.caption("Geschätzter Termin – die Firma hat ihn noch nicht bestätigt")
                 erw = a["erwartung"]
                 if erw.get("eps") is not None:
                     text = f"Erwartet: Gewinn je Aktie {euro(erw['eps'])}"
@@ -868,13 +947,107 @@ def aktien_ansicht(kuerzel, info, suchname, deutsch, a):
         stand("Google News, 7 Tage")
 
 
+def trefferquote_ansicht(kuerzel, deutsch):
+    st.markdown("**Wie oft lagen die Banken bei dieser Aktie richtig?**")
+    if deutsch:
+        st.caption("Für deutsche Aktien gibt es keine kostenlose Kursziel-Historie – die Trefferquote "
+                   "kann nur für US-Aktien berechnet werden")
+        return
+    with st.spinner("Prüfe alte Kursziele ..."):
+        gesamt, banken = trefferquote(kuerzel)
+    if not gesamt or not gesamt["anzahl"]:
+        st.caption("Zu wenige alte Kursziele für eine Auswertung")
+        return
+    st.caption(f"Geprüft: {gesamt['anzahl']} Kursziele seit {gesamt['seit']:%Y}, die mindestens 12 Monate alt sind. "
+               f"„Erreicht“ heißt: Der Kurs hat das Ziel innerhalb von 12 Monaten mindestens einmal berührt. "
+               f"Insgesamt erreicht: {euro(gesamt['quote'], 0)} %.")
+    if banken:
+        df = pd.DataFrame([{"Bank": b["bank"], "Kursziele": b["anzahl"], "Erreicht": b["treffer"],
+                            "Quote": b["quote"]} for b in banken[:15]])
+        st.dataframe(df, hide_index=True, use_container_width=True,
+                     column_config={"Quote": st.column_config.ProgressColumn(format="%.0f %%", min_value=0,
+                                                                             max_value=100)})
+    st.caption("Vorsicht beim Deuten: Steigt eine Aktie stark, erreichen fast alle Ziele – die Quote sagt dann "
+               "mehr über die Aktie als über die Bank. Am aussagekräftigsten ist der Vergleich der Banken "
+               "untereinander bei derselben Aktie.")
+    stand("Yahoo Finance, Kursziel-Historie und Tageskurse (Aktiensplits umgerechnet)")
+
+
+def kennzahlen_ansicht(kuerzel, info):
+    gruppen = fakten.kennzahlen(info)
+    if not gruppen:
+        st.caption("Keine Kennzahlen verfügbar")
+        return
+    st.caption("Jede Zahl mit einem Satz Erklärung. Gut oder schlecht hängt von der Branche ab – "
+               "am besten mit ähnlichen Firmen vergleichen.")
+    for gruppe, werte in gruppen:
+        st.markdown(f"**{gruppe}**")
+        st.markdown('<div class="karte">' + "".join(
+            f'<div><div class="k-label">{html.escape(name)}</div><div class="k-wert">{html.escape(wert)}</div>'
+            f'<div class="k-zusatz">{html.escape(erklaerung)}</div></div>'
+            for name, wert, erklaerung in werte) + "</div>", unsafe_allow_html=True)
+    jahre = jahreszahlen(kuerzel)
+    if jahre:
+        st.markdown("**Umsatz und Gewinn je Geschäftsjahr**")
+        waehrung = info.get("financialCurrency") or info.get("currency") or ""
+        df = pd.DataFrame([{"Jahr": str(j), "Art": "Umsatz", "Mrd": u / 1e9} for j, u, _ in jahre]
+                          + [{"Jahr": str(j), "Art": "Gewinn", "Mrd": g / 1e9} for j, _, g in jahre if g is not None])
+        chart = alt.Chart(df).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+            x=alt.X("Jahr:N", title=None, axis=alt.Axis(labelAngle=0, labelColor=TEXT_LEISE, domainColor=LINIE,
+                                                        tickColor=LINIE, labelFont="IBM Plex Mono")),
+            xOffset=alt.XOffset("Art:N", sort=["Umsatz", "Gewinn"]),
+            y=alt.Y("Mrd:Q", title=f"Mrd. {waehrung}",
+                    axis=alt.Axis(gridColor="#F0F0F0", labelColor=TEXT_LEISE, domain=False, tickColor=LINIE,
+                                  labelFont="IBM Plex Mono", titleColor=TEXT_LEISE, titleFontWeight="normal",
+                                  labelExpr="replace(format(datum.value, ',.0f'), ',', '.')")),
+            color=alt.Color("Art:N", sort=["Umsatz", "Gewinn"], legend=alt.Legend(title=None, orient="top"),
+                            scale=alt.Scale(domain=["Umsatz", "Gewinn"], range=["#C8C8C8", AKZENT])),
+            tooltip=["Jahr", "Art", alt.Tooltip("Mrd:Q", format=",.1f", title=f"Mrd. {waehrung}")],
+        ).properties(height=260).configure_view(strokeWidth=0)
+        st.altair_chart(chart, use_container_width=True)
+    stand("Yahoo Finance, letzte 12 Monate und Jahresabschlüsse")
+
+
+ETF_FELDER = [("Gesamtkostenquote (TER)", "Laufende Kosten (TER)"), ("Ertragsverwendung", "Erträge"),
+              ("Ausschüttungsintervall", "Ausschüttung"), ("Replikation", "Nachbildung"), ("Index", "Index"),
+              ("Fondsgröße", "Fondsgröße"), ("Positionen", "Positionen"), ("Fondsdomizil", "Fondssitz"),
+              ("Fondswährung", "Fondswährung"), ("Währungsgesichert", "Währungsgesichert"),
+              ("Auflagedatum", "Aufgelegt"), ("Anbieter", "Anbieter"), ("ISIN", "ISIN")]
+ETF_ERKLAERUNG = {
+    "Ertragsverwendung": {"Thesaurierend": "Dividenden werden automatisch wieder angelegt",
+                          "Ausschüttend": "Dividenden werden aufs Konto ausgezahlt"},
+    "Replikation": {"Physisch": "kauft die Aktien des Index wirklich",
+                    "Synthetisch": "bildet den Index über ein Tauschgeschäft (Swap) mit einer Bank nach"},
+}
+
+
 def etf_ansicht(kuerzel, info, name):
     f = fondsdaten(kuerzel)
-    s = st.columns(3)
-    kennzahl(s[0], "Laufende Kosten (TER)", f"{euro(f['ter'] * 100, 2)} %" if f and f["ter"] is not None else "–")
-    kennzahl(s[1], "Fondsvolumen", aktien.gross(info["totalAssets"]) if info.get("totalAssets") else "–")
-    kennzahl(s[2], "Anbieter", (f or {}).get("anbieter") or info.get("fundFamily") or "–")
-    st.write("")
+    with st.spinner("Hole ETF-Steckbrief ..."):
+        steckbrief = etf_steckbrief(kuerzel, name)
+    if not steckbrief.get("Gesamtkostenquote (TER)") and f and f["ter"] is not None:
+        steckbrief["Gesamtkostenquote (TER)"] = f"{euro(f['ter'] * 100, 2)} % p.a."
+    if not steckbrief.get("Anbieter") and ((f or {}).get("anbieter") or info.get("fundFamily")):
+        steckbrief["Anbieter"] = (f or {}).get("anbieter") or info.get("fundFamily")
+    if not steckbrief.get("Auflagedatum") and info.get("fundInceptionDate"):
+        steckbrief["Auflagedatum"] = f"{datetime.fromtimestamp(info['fundInceptionDate']):%d.%m.%Y}"
+    felder = []
+    for schluessel, label in ETF_FELDER:
+        wert = steckbrief.get(schluessel)
+        if not wert:
+            continue
+        erklaerung = next((t for anfang, t in ETF_ERKLAERUNG.get(schluessel, {}).items() if wert.startswith(anfang)), "")
+        if schluessel == "ISIN" and "Namen" in wert:
+            wert, erklaerung = wert.split()[0], "über den Namen zugeordnet – bitte prüfen"
+        felder.append(f'<div><div class="k-label">{label}</div><div class="k-wert">{html.escape(wert)}</div>'
+                      + (f'<div class="k-zusatz">{html.escape(erklaerung)}</div>' if erklaerung else "") + "</div>")
+    st.markdown("##### Steckbrief")
+    st.markdown('<div class="karte">' + "".join(felder) + "</div>", unsafe_allow_html=True)
+    isin = (steckbrief.get("ISIN") or "").split(" ")[0]
+    quellen = "justETF und Yahoo Finance" if steckbrief.get("Replikation") else "Yahoo Finance"
+    if isin and steckbrief.get("Replikation"):
+        st.caption(f"[Ausführlich bei justETF](https://www.justetf.com/de/etf-profile.html?isin={isin})")
+    stand(quellen)
     if not f:
         st.info("Für diesen Fonds liefert Yahoo keine Zusammensetzung")
         return
@@ -955,16 +1128,38 @@ def seite_ueberblick():
                     unsafe_allow_html=True)
         stand("gleiche Bewertung wie der Telegram-Radar", zeit)
     with rechts:
+        st.subheader("Wirtschaftstermine")
+        with st.spinner("Hole Wirtschaftstermine ..."):
+            wtermine, zeit = wirtschaftskalender()
+        jetzt = datetime.now(fakten.BERLIN)
+        kommend = [t for t in wtermine if t["zeit"] >= jetzt - pd.Timedelta(hours=1)][:8]
+        if kommend:
+            zeilen = []
+            for t in kommend:
+                farbe = NEGATIV if t["wichtig"] else "#C8C8C8"
+                werte = ""
+                if t["prognose"] or t["vorher"]:
+                    werte = f" · erwartet {t['prognose'] or '–'}, vorher {t['vorher'] or '–'}"
+                zeilen.append(f'<div class="zeile"><span class="punkt" style="background:{farbe}"></span>'
+                              f'{html.escape(t["titel"])}<div class="meta">'
+                              f'{aktien.WOCHENTAGE[t["zeit"].weekday()]} {t["zeit"]:%d.%m. %H:%M} · {t["land"]}'
+                              f'{html.escape(werte)}</div></div>')
+            st.markdown("".join(zeilen), unsafe_allow_html=True)
+        else:
+            st.caption("Diese Woche keine wichtigen Termine mehr" if wtermine else "Kalender gerade nicht erreichbar")
+        stand("ForexFactory, USA und Eurozone · roter Punkt = sehr wichtig", zeit)
+
         st.subheader("Quartalszahlen bald")
         eigene = {k for k, _ in watchlist()}
         with st.spinner("Hole Termine ..."):
             termine, zeit = kalender(tuple(sorted(eigene)))
         if termine:
             zeilen = []
-            for datum, k, name in termine:
+            for datum, k, name, geschaetzt in termine:
                 marke = f'<span class="punkt" style="background:{AKZENT}"></span>' if k in eigene else ""
                 zeilen.append(f'<div class="zeile">{marke}{html.escape(name)}'
-                              f'<div class="meta">{aktien.WOCHENTAGE[datum.weekday()]} {datum:%d.%m.} · {html.escape(k)}</div></div>')
+                              f'<div class="meta">{aktien.WOCHENTAGE[datum.weekday()]} {datum:%d.%m.}'
+                              f'{" (geschätzt)" if geschaetzt else ""} · {html.escape(k)}</div></div>')
             st.markdown("".join(zeilen), unsafe_allow_html=True)
         else:
             st.caption(f"Keine Termine in den nächsten {einstellungen.EARNINGS_TAGE_VORAUS} Tagen")
@@ -1009,9 +1204,128 @@ def seite_suche():
                 st.rerun()
 
 
+def aktuelle_einstellungen():
+    """Was gerade gilt: Watchlist und Kursalarme (aus dem verschlüsselten Archiv)."""
+    daten, _ = archiv_laden()
+    e = (daten or {}).get("einstellungen") or {}
+    return {"watchlist": [list(x) for x in (e.get("watchlist") or watchlist())],
+            "kursalarme": [dict(a) for a in e.get("kursalarme") or []]}
+
+
+def entwurf():
+    """Der Entwurf, an dem du gerade arbeitest (bleibt beim Klicken erhalten)."""
+    aktuell = aktuelle_einstellungen()
+    if st.session_state.get("entwurf_basis") != aktuell:  # neu geladen oder inzwischen übernommen
+        st.session_state["entwurf_basis"] = copy.deepcopy(aktuell)
+        st.session_state["entwurf"] = copy.deepcopy(aktuell)
+    return st.session_state["entwurf"], aktuell
+
+
+def watchlist_bearbeiten(e):
+    if not e["watchlist"]:
+        st.caption("Die Watchlist ist leer")
+    for i, (k, n) in enumerate(e["watchlist"]):
+        text, knopf = st.columns([5, 1], vertical_alignment="center")
+        text.markdown(f'<div class="zeile-k">{html.escape(n)}<div class="meta">{html.escape(k)}</div></div>',
+                      unsafe_allow_html=True)
+        if knopf.button("Entfernen", key=f"weg_{k}", icon=":material/close:", type="tertiary"):
+            e["watchlist"].pop(i)
+            e["kursalarme"] = [a for a in e["kursalarme"] if a["k"] != k]
+            st.rerun()
+    st.markdown("**Hinzufügen**")
+    such = st.text_input("Aktie oder ETF suchen", placeholder="z. B. Microsoft, Allianz, MSCI World",
+                         key="wl_suche")
+    if not such.strip():
+        return
+    treffer = [t for t in suchen(such.strip()) if t["art"] in ("Aktie", "ETF")]
+    if not treffer:
+        st.caption("Nichts gefunden")
+        return
+    beschriftung = {f"{t['name']} · {t['kuerzel']} · {t['art']} · {t['boerse']}": t for t in treffer}
+    wahl = beschriftung[st.selectbox("Treffer", list(beschriftung), label_visibility="collapsed", key="wl_wahl")]
+    name = st.text_input("Kurzer Name", value=pflichtmeldungen.kurzname(wahl["name"]), key=f"wl_name_{wahl['kuerzel']}",
+                         help="Mit diesem Namen sucht der Radar in den Nachrichten nach der Firma – "
+                              "also so, wie sie in Schlagzeilen heißt (z. B. „Nvidia“ statt „NVIDIA Corporation“)")
+    if st.button("Zur Watchlist hinzufügen", icon=":material/add:"):
+        if wahl["kuerzel"].upper() in {k for k, _ in e["watchlist"]}:
+            st.caption("Steht schon in der Watchlist")
+        else:
+            e["watchlist"].append([wahl["kuerzel"].upper(), name.strip() or wahl["name"]])
+            st.rerun()
+
+
+def kursalarme_bearbeiten(e):
+    st.caption("Der Radar prüft alle 15 Minuten und meldet sich per Telegram. „Tagesbewegung“ meldet sich "
+               "höchstens einmal am Tag, „Kurs über/unter“ einmal beim Erreichen der Grenze.")
+    if not e["kursalarme"]:
+        st.caption("Noch keine Kursalarme")
+    for i, a in enumerate(e["kursalarme"]):
+        text, knopf = st.columns([5, 1], vertical_alignment="center")
+        text.markdown(f'<div class="zeile-k">{html.escape(steuerung.alarm_text(a))}</div>', unsafe_allow_html=True)
+        if knopf.button("Entfernen", key=f"alarm_weg_{i}", icon=":material/close:", type="tertiary"):
+            e["kursalarme"].pop(i)
+            st.rerun()
+    if not e["watchlist"]:
+        return
+    with st.form("neuer_alarm", border=True):
+        werte = {f"{n} ({k})": (k, n) for k, n in e["watchlist"]}
+        aktie = st.selectbox("Aktie oder ETF aus der Watchlist", list(werte))
+        art = st.radio("Wann melden?", list(steuerung.ARTEN.values()), horizontal=True)
+        zahl = st.number_input("Grenze (bei Tagesbewegung in Prozent, sonst Kurs in Handelswährung)",
+                               min_value=0.1, value=5.0, step=0.5, format="%.2f")
+        if st.form_submit_button("Kursalarm hinzufügen", icon=":material/notifications:"):
+            k, n = werte[aktie]
+            schluessel = next(s for s, t in steuerung.ARTEN.items() if t == art)
+            e["kursalarme"].append({"k": k, "n": n, "art": schluessel, "wert": float(zahl)})
+            st.rerun()
+
+
+def aenderungen_senden(e, aktuell):
+    aenderungen = steuerung.unterschiede(aktuell, e)
+    if not aenderungen:
+        return
+    st.markdown("##### Noch nicht gespeichert")
+    st.markdown("".join(f'<div class="zeile-k">{html.escape(z)}</div>' for z in aenderungen), unsafe_allow_html=True)
+    token, chat = geheim("TELEGRAM_BOT_TOKEN"), geheim("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        st.info("Zum Speichern braucht die Plattform deine Telegram-Zugangsdaten. Anleitung: README, "
+                "Abschnitt „Watchlist in der App ändern“")
+        return
+    senden, verwerfen = st.columns([2, 1])
+    if senden.button("Zur Bestätigung an Telegram senden", type="primary", icon=":material/send:",
+                     use_container_width=True):
+        anzahl = st.session_state.get("anfragen", 0)
+        if anzahl >= 10:
+            st.error("Zu viele Anfragen in kurzer Zeit – bitte die Seite neu laden")
+            return
+        st.session_state["anfragen"] = anzahl + 1
+        ok, fehler = steuerung.anfrage_senden(token, chat, aktuell, e)
+        if ok:
+            st.success("Gesendet. Tippe in Telegram auf „Übernehmen“. Die Änderung gilt ab dem nächsten "
+                       "Radar-Lauf (meist nach 5 bis 15 Minuten) und erscheint danach hier.")
+        else:
+            st.error(fehler)
+    if verwerfen.button("Änderungen verwerfen", use_container_width=True):
+        st.session_state.pop("entwurf_basis", None)
+        st.rerun()
+    st.caption("Warum Telegram? Die Plattform hat kein Passwort. So kann nur ändern, wer dein Telegram hat.")
+
+
 def seite_watchlist():
     st.title("Deine Watchlist")
     liste = watchlist()
+    tab_liste, tab_bearbeiten, tab_alarme = st.tabs(["Übersicht", "Bearbeiten", "Kursalarme"])
+    e, aktuell = entwurf()
+    with tab_bearbeiten:
+        watchlist_bearbeiten(e)
+    with tab_alarme:
+        kursalarme_bearbeiten(e)
+    aenderungen_senden(e, aktuell)
+    with tab_liste:
+        watchlist_uebersicht(liste)
+
+
+def watchlist_uebersicht(liste):
     if not liste:
         st.caption("Keine Watchlist gefunden")
         return
@@ -1022,15 +1336,18 @@ def seite_watchlist():
     zeilen = []
     for (k, name), a in zip(liste, analysen):
         kurs = kurse.get(k)
-        emp = (a.get("empfehlungen") or {}).get("jetzt") or {}
-        z = a.get("kursziele")
+        emp, _, ziel = analysten_sicht(a)
+        termin = "–"
+        if a.get("naechste_zahlen"):
+            termin = f"{a['naechste_zahlen']:%d.%m.%Y}" + (" (geschätzt)" if a.get("termin_geschaetzt") else "")
         zeilen.append({
             "Name": name, "Kürzel": k,
             "Kurs": euro(kurs[0]) if kurs else "–",
             "Heute": aktien.prozent(kurs[1]) if kurs else "–",
-            "Nächste Zahlen": f"{a['naechste_zahlen']:%d.%m.%Y}" if a.get("naechste_zahlen") else "–",
-            "Analysten (K/H/V)": f"{emp.get('kaufen', 0)} / {emp.get('halten', 0)} / {emp.get('verkaufen', 0)}" if emp else "–",
-            "Kursziel Ø": f"{euro(z['mean'])} ({aktien.prozent((z['mean'] - z['current']) / z['current'] * 100)})" if z else "–",
+            "Nächste Zahlen": termin,
+            "Analysten (K/H/V)": f"{emp['kaufen']} / {emp['halten']} / {emp['verkaufen']}" if emp else "–",
+            "Kursziel Mitte": (euro(ziel["wert"]) + (f" ({aktien.prozent(ziel['abstand'])})"
+                                                     if ziel["abstand"] is not None else "")) if ziel else "–",
         })
     ereignis = st.dataframe(pd.DataFrame(zeilen), hide_index=True, use_container_width=True,
                             on_select="rerun", selection_mode="single-row")
@@ -1040,11 +1357,9 @@ def seite_watchlist():
         k, name = liste[gewaehlt[0]]
         st.divider()
         detail(k, name)
-    st.caption("Watchlist ändern: watchlist.txt auf dem PC bearbeiten und github_einrichten.py ausführen. "
-               "Nach dem nächsten Radar-Lauf erscheint sie hier.")
 
 
-ARTEN = {"alarm": "Markt-Alarm", "index": "Index-Alarm", "bericht": "Tagesbericht"}
+ARTEN = {"alarm": "Markt-Alarm", "index": "Index-Alarm", "kurs": "Kurs-Alarm", "bericht": "Tagesbericht"}
 _ERLAUBT = re.compile(r'(<b>|</b>|<i>|</i>|</a>|<a href="[^"]*">)')
 
 
@@ -1072,7 +1387,7 @@ def seite_archiv():
     if hinweis:
         st.caption(hinweis)
     eintraege = list(reversed((daten or {}).get("eintraege", [])))
-    art = st.segmented_control("Art", ["Alle", "Markt-Alarm", "Index-Alarm", "Tagesbericht"], default="Alle",
+    art = st.segmented_control("Art", ["Alle", "Markt-Alarm", "Index-Alarm", "Kurs-Alarm", "Tagesbericht"], default="Alle",
                                label_visibility="collapsed") or "Alle"
     suche = st.text_input("Im Archiv suchen", placeholder="z. B. Nvidia, Zinsen, Zölle")
     if art != "Alle":

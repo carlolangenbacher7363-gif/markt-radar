@@ -121,6 +121,9 @@ MINUS_WOERTER = (-4, [
 BLOCKIERTE_QUELLEN = [
     "Motley Fool", "AktienCheck", "24/7 Wall St", "InvestorPlace", "Zacks", "Seeking Alpha",
     "Benzinga", "TipRanks", "GuruFocus", "MarketBeat", "Insider Monkey", "Simply Wall St",
+    "BigGo", "NewsBreak", "TIKR", "Finanztrends", "Dosya Haber", "Stock Titan", "Nasdaq.com",
+    "FXStreet", "Coinpedia", "AInvest", "Meyka", "Intellectia", "StocksToTrade", "Markets Insider Automated",
+    "Kalkine", "Watcher.Guru", "Invezz", "Finbold", "ts2.tech", "Sharewise", "Aktienwelt360",
 ]
 
 # Große Firmen: Bonuspunkte, wenn sie in der Überschrift vorkommen
@@ -199,4 +202,14 @@ SERIOESE_QUELLEN = [
     "finanzen.net", "dpa", "Deutsche Welle",
     # Offiziell
     "Fed", "EZB", "EQS", "Ad-hoc",
+]
+
+# Fachseiten für Börsenmeldungen: zählen NICHT für Sofort-Alarme, dürfen aber auf der
+# Plattform bei Analysten-Berichten und Firmen-Nachrichten erscheinen.
+FACH_QUELLEN = [
+    "onvista", "Börse Online", "boerse-frankfurt", "Börse Frankfurt", "Morningstar", "Investor's Business Daily",
+    "TheStreet", "Kiplinger", "Euro am Sonntag", "finanzen.ch", "cash.ch", "Finanz und Wirtschaft",
+    "Der Standard", "NZZ", "Handelszeitung", "Tagesspiegel", "Focus", "Stern", "boerse.de", "Capital",
+    "Wirtschaftswoche", "Automobilwoche", "Lebensmittel Zeitung", "heise", "Golem", "TechCrunch", "The Verge",
+    "Ars Technica", "Wired", "Fierce", "Endpoints", "STAT News", "Electrek", "Investopedia", "Forbes",
 ]

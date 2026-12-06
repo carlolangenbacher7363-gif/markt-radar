@@ -56,8 +56,13 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p daten
-          if git fetch -q --depth 1 origin daten 2>/dev/null; then
-            git show FETCH_HEAD:archiv.enc > daten/archiv.enc || rm -f daten/archiv.enc
+          # Gibt es das Archiv schon, aber das Laden klappt nicht: diesmal NICHT speichern
+          # (sonst würde ein leeres Archiv das alte überschreiben)
+          if git ls-remote --exit-code -q origin daten >/dev/null 2>&1; then
+            if ! (git fetch -q --depth 1 origin daten && git show FETCH_HEAD:archiv.enc > daten/archiv.enc); then
+              rm -rf daten
+              echo "Archiv nicht ladbar - wird in diesem Lauf nicht verändert"
+            fi
           fi
           (sha1sum daten/archiv.enc 2>/dev/null || echo leer) > "$RUNNER_TEMP/archiv_vorher"
 

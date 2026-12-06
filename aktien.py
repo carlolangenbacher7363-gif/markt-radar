@@ -24,6 +24,7 @@ import yfinance as yf
 
 import bewertung
 import einstellungen
+import fakten
 import pflichtmeldungen
 import telegram_bot
 
@@ -70,17 +71,36 @@ def _sicher(funktion, standard=None):
 # ---------------------------------------------------------------------
 #  1. Earnings-Kalender
 # ---------------------------------------------------------------------
+_GESCHAETZT = {}  # kuerzel -> True, wenn die Firma den Termin noch nicht bestätigt hat
+
+
 def naechster_termin(kuerzel):
-    """Datum der nächsten Quartalszahlen oder None."""
+    """Datum der nächsten Quartalszahlen oder None.
+    Merkt sich zusätzlich, ob der Termin nur geschätzt ist (siehe ist_geschaetzt)."""
+    heute = date.today()
+    info = _sicher(lambda: yf.Ticker(kuerzel).get_info(), {})
+    zeitstempel = info.get("earningsTimestampStart") or info.get("earningsTimestamp")
+    if zeitstempel:
+        termin = datetime.fromtimestamp(zeitstempel).date()
+        if termin >= heute:
+            _GESCHAETZT[kuerzel] = bool(info.get("isEarningsDateEstimate"))
+            return termin
     kalender = _sicher(lambda: yf.Ticker(kuerzel).calendar, {})
     termine = kalender.get("Earnings Date") or []
-    heute = date.today()
     zukunft = [t for t in termine if isinstance(t, date) and t >= heute]
+    if zukunft:
+        _GESCHAETZT[kuerzel] = len(termine) > 1  # Spanne statt festem Tag = Schätzung
     return min(zukunft) if zukunft else None
 
 
+def ist_geschaetzt(kuerzel):
+    """True, wenn der nächste Termin nur geschätzt ist (vorher naechster_termin aufrufen)."""
+    return _GESCHAETZT.get(kuerzel, False)
+
+
 def earnings_kalender(kuerzel_liste, tage=None):
-    """Gibt [(datum, kuerzel), ...] für alle Termine in den nächsten X Tagen zurück."""
+    """Gibt [(datum, kuerzel), ...] für alle Termine in den nächsten X Tagen zurück.
+    Ob ein Termin geschätzt ist, sagt danach ist_geschaetzt(kuerzel)."""
     tage = tage or einstellungen.EARNINGS_TAGE_VORAUS
     grenze = date.today() + timedelta(days=tage)
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -91,7 +111,7 @@ def earnings_kalender(kuerzel_liste, tage=None):
 
 def firmenname(kuerzel):
     info = _sicher(lambda: yf.Ticker(kuerzel).get_info(), {})
-    return info.get("shortName") or info.get("longName") or kuerzel
+    return " ".join((info.get("shortName") or info.get("longName") or kuerzel).split())
 
 
 # ---------------------------------------------------------------------
@@ -252,10 +272,12 @@ def _nach_den_zahlen(t):
     }
 
 
-def _deutsche_pflichtmeldungen(name):
+def _deutsche_pflichtmeldungen(name, analysten_meldungen=None):
     """Für deutsche Aktien: Analysten-Schlagzeilen und Insider-Meldungen (siehe pflichtmeldungen.py)."""
     grenze = date.today() - timedelta(days=einstellungen.ANALYSTEN_TAGE)
-    aenderungen = [x for x in _sicher(lambda: pflichtmeldungen.analysten(name), []) if x["datum"] >= grenze]
+    if analysten_meldungen is None:
+        analysten_meldungen = _sicher(lambda: pflichtmeldungen.analysten(name), [])
+    aenderungen = [x for x in analysten_meldungen if x["datum"] >= grenze]
     meldungen = [x for x in _sicher(lambda: pflichtmeldungen.insider(name), []) if x["datum"] >= grenze]
     return aenderungen, {"meldungen": meldungen}
 
@@ -264,22 +286,46 @@ def ist_deutsch(kuerzel):
     return kuerzel.upper().endswith((".DE", ".F"))
 
 
+def aktuelle_einschaetzungen(kuerzel, name, t=None, dpa_meldungen=None):
+    """Je Bank die neueste Einschätzung der letzten 90 Tage.
+    Gibt (liste, quelle) zurück: US aus Yahoo, deutsche Aktien aus dpa-AFX-Meldungen."""
+    if ist_deutsch(kuerzel):
+        if dpa_meldungen is None:
+            dpa_meldungen = _sicher(lambda: pflichtmeldungen.analysten(name, tage=fakten.AKTUELL_TAGE), [])
+        return fakten.aktuelle_de(dpa_meldungen), "dpa-AFX"
+    t = t or yf.Ticker(kuerzel)
+    return fakten.aktuelle_us(_sicher(lambda: t.upgrades_downgrades)), "Yahoo"
+
+
 def analysieren(kuerzel, name):
     """Sammelt alle Fakten zu einer Aktie in einem Dictionary."""
     t = yf.Ticker(kuerzel)
     ziele = _kursziele(t)
     aenderungen, insider = _analysten_aenderungen(t), _insider(t)
-    if ist_deutsch(kuerzel) and not aenderungen:
-        aenderungen, insider = _deutsche_pflichtmeldungen(name)
+    dpa = None
+    if ist_deutsch(kuerzel):  # einmal 90 Tage holen, für Änderungen und aktuelle Einschätzungen
+        dpa = _sicher(lambda: pflichtmeldungen.analysten(name, tage=fakten.AKTUELL_TAGE), [])
+        if not aenderungen:
+            aenderungen, insider = _deutsche_pflichtmeldungen(name, dpa)
+    einschaetzungen, quelle = aktuelle_einschaetzungen(kuerzel, name, t, dpa)
+    aktuell = fakten.konsens(einschaetzungen)
+    empfehlungen = _empfehlungen(t)
+    termin = naechster_termin(kuerzel)
     return {
         "kuerzel": kuerzel,
         "name": name,
         "kurs": ziele["current"] if ziele else None,
-        "naechste_zahlen": naechster_termin(kuerzel),
+        "naechste_zahlen": termin,
+        "termin_geschaetzt": ist_geschaetzt(kuerzel) if termin else False,
+        "aktuell": aktuell,
+        "aktuell_quelle": quelle,
+        "einschaetzungen": einschaetzungen,
+        "abweichung": fakten.abweichung(empfehlungen and empfehlungen["jetzt"], aktuell, quelle)
+        if quelle == "dpa-AFX" else None,
         "erwartung": _erwartung_naechstes_quartal(t),
         "quartale": _letzte_quartale(t),
         "umsaetze": _umsaetze(t),
-        "empfehlungen": _empfehlungen(t),
+        "empfehlungen": empfehlungen,
         "kursziele": ziele,
         "aenderungen": aenderungen,
         "insider": insider,
@@ -323,6 +369,8 @@ def aktie_als_text(a, html=False):
     if a["naechste_zahlen"]:
         tage = (a["naechste_zahlen"] - date.today()).days
         zeile = f"📅 Nächste Zahlen: {a['naechste_zahlen']:%d.%m.%Y} (in {tage} Tagen)"
+        if a.get("termin_geschaetzt"):
+            zeile += " – Termin geschätzt, noch nicht bestätigt"
         erw = a["erwartung"]
         if erw.get("eps") is not None:
             zeile += f" – erwartet: Gewinn/Aktie {zahl(erw['eps'])}"
@@ -343,9 +391,23 @@ def aktie_als_text(a, html=False):
     if a["umsaetze"]:
         z.append(e("   Umsatz: " + " → ".join(gross(v) for _, v in a["umsaetze"])))
 
-    # 3. Analysten
+    # 3. Analysten: zuerst die aktuellen Einschätzungen (90 Tage, je Bank die neueste)
     emp = a["empfehlungen"]
-    if emp and emp["jetzt"]:
+    akt = a.get("aktuell") or {}
+    if akt.get("anzahl"):
+        zeile = (f"🧑‍💼 Analysten ({akt['anzahl']} Banken, letzte {fakten.AKTUELL_TAGE} Tage, {a['aktuell_quelle']}): "
+                 f"{akt['kaufen']} Kaufen / {akt['halten']} Halten / {akt['verkaufen']} Verkaufen")
+        z.append(e(zeile))
+        if akt["ziel_median"]:
+            zeile = f"   Kursziel Mitte {zahl(akt['ziel_median'])}"
+            if a["kurs"]:
+                zeile += f" ({prozent((akt['ziel_median'] - a['kurs']) / a['kurs'] * 100)} zum Kurs)"
+            if akt["ziele_anzahl"] > 1:
+                zeile += f", Spanne {zahl(akt['ziel_min'])} – {zahl(akt['ziel_max'])}"
+            z.append(e(zeile))
+        if a.get("abweichung"):
+            z.append(e("   ⚠️ " + a["abweichung"]))
+    elif emp and emp["jetzt"]:
         j = emp["jetzt"]
         zeile = f"🧑‍💼 Analysten: {j['kaufen']} Kaufen / {j['halten']} Halten / {j['verkaufen']} Verkaufen"
         v = emp["vormonat"]
@@ -353,7 +415,7 @@ def aktie_als_text(a, html=False):
             zeile += f" (Vormonat {v['kaufen']}/{v['halten']}/{v['verkaufen']})"
         z.append(e(zeile))
     ziele = a["kursziele"]
-    if ziele:
+    if ziele and not akt.get("ziel_median"):
         abstand = (ziele["mean"] - ziele["current"]) / ziele["current"] * 100
         z.append(e(f"   Kursziel Ø {zahl(ziele['mean'])} ({prozent(abstand)} zum Kurs), "
                    f"Spanne {zahl(ziele['low'])} – {zahl(ziele['high'])}"))
@@ -401,7 +463,8 @@ def kalender_als_text(termine, namen, html=False):
     for datum, kuerzel in termine:
         stern = " ⭐" if kuerzel in namen else ""
         wtag = WOCHENTAGE[datum.weekday()]
-        zeilen.append(e(f"{wtag} {datum:%d.%m.}  {namen.get(kuerzel) or firmenname(kuerzel)} ({kuerzel}){stern}"))
+        geschaetzt = " (geschätzt)" if ist_geschaetzt(kuerzel) else ""
+        zeilen.append(e(f"{wtag} {datum:%d.%m.}{geschaetzt}  {namen.get(kuerzel) or firmenname(kuerzel)} ({kuerzel}){stern}"))
     return "\n".join(zeilen)
 
 

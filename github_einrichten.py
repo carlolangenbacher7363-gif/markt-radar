@@ -96,6 +96,8 @@ print("✅ Telegram-Schlüssel, Watchlist und Archiv-Schlüssel sicher hinterleg
 (ORDNER / "streamlit_secrets.txt").write_text(
     f'APP_PASSWORT = "{geheim["APP_PASSWORT"]}"\n'
     f'ARCHIV_SCHLUESSEL = "{geheim["ARCHIV_SCHLUESSEL"]}"\n'
+    f'TELEGRAM_BOT_TOKEN = "{geheim["TELEGRAM_BOT_TOKEN"]}"\n'
+    f'TELEGRAM_CHAT_ID = "{geheim["TELEGRAM_CHAT_ID"]}"\n'
     f'ARCHIV_URL = "https://raw.githubusercontent.com/{login}/{PROJEKTNAME}/daten/archiv.enc"\n',
     encoding="utf-8")
 print("✅ Zugangsdaten für die Plattform stehen in streamlit_secrets.txt (bleibt auf deinem PC)")

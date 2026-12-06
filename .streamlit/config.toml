@@ -19,3 +19,7 @@ headless = true
 
 [browser]
 gatherUsageStats = false
+
+[client]
+# Die Plattform ist öffentlich: bei Fehlern nur die Fehlerart zeigen, nie Details (könnten Schlüssel enthalten)
+showErrorDetails = "type"

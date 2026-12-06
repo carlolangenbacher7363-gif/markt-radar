@@ -12,12 +12,14 @@
 #   3. Gleiche Ereignisse zusammenfassen (Duplikate)
 #   4. Bei Stufe 3: sofort Alarm (Telegram, sonst Terminal)
 #   5. DAX / S&P 500 / Nasdaq auf starke Bewegungen prüfen
-#   6. Mo–Fr morgens: Tagesbericht verschicken (siehe bericht.py)
+#   6. Deine Kursalarme prüfen (in der App angelegt)
+#   7. Mo–Fr morgens: Tagesbericht verschicken (siehe bericht.py)
 # =====================================================================
+import hashlib
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import archiv
 import bericht
@@ -26,6 +28,7 @@ import einstellungen
 import markt
 import quellen
 import speicher
+import steuerung
 import telegram_bot
 import uebersetzer
 
@@ -143,6 +146,78 @@ def index_durchlauf(db):
 
 
 # ---------------------------------------------------------------------
+#  Kursalarme (in der App angelegt, nach Bestätigung in Telegram gespeichert)
+# ---------------------------------------------------------------------
+def _schluessel(*teile):
+    # Kürzel nicht im Klartext speichern (die Datenbank liegt im GitHub-Zwischenspeicher)
+    return "kurs:" + hashlib.sha1("|".join(map(str, teile)).encode()).hexdigest()[:16]
+
+
+def _tageskurse(kuerzel_liste):
+    """Alle Kurse mit EINER Anfrage: {kuerzel: (datum, vortag_schluss, kurs)}."""
+    import yfinance as yf
+    daten = yf.download(kuerzel_liste, period="5d", interval="1d", group_by="ticker",
+                        progress=False, threads=False, auto_adjust=False)
+    ergebnis = {}
+    for k in kuerzel_liste:
+        try:
+            reihe = daten[k]["Close"].dropna()
+        except KeyError:
+            try:
+                reihe = daten["Close"].dropna()  # ältere yfinance-Versionen bei nur einem Wert
+            except KeyError:
+                continue
+        if isinstance(reihe, __import__("pandas").DataFrame):
+            continue
+        if len(reihe) >= 2:
+            ergebnis[k] = (reihe.index[-1].date(), float(reihe.iloc[-2]), float(reihe.iloc[-1]))
+    return ergebnis
+
+
+def kursalarm_durchlauf(db):
+    geaendert = archiv.einstellungen_lesen() or {}
+    alarme = geaendert.get("kursalarme") or []
+    if not alarme:
+        return
+    kurse = _tageskurse(sorted({a["k"] for a in alarme}))
+    gesendet = 0
+    for a in alarme:
+        if a["k"] not in kurse:
+            continue
+        tag, vorher, jetzt = kurse[a["k"]]
+        if (date.today() - tag).days > 1:
+            continue  # alte Kurse (Wochenende, Feiertag) lösen nichts aus
+        prozent = (jetzt - vorher) / vorher * 100
+        wert = f"{a['wert']:g}".replace(".", ",")
+        kurs = f"{jetzt:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        tag_prozent = f"{prozent:+.1f} %".replace(".", ",")
+        if a["art"] == "tag":
+            schluessel = _schluessel(a["k"], "tag", a["wert"], tag)
+            if abs(prozent) < a["wert"] or speicher.merker_gesetzt(db, schluessel):
+                continue
+            speicher.merker_setzen(db, schluessel)
+            text = f"{a['n']} ({a['k']}): {tag_prozent} heute (Kurs {kurs}) – Schwelle ±{wert} %"
+        else:
+            schluessel = _schluessel(a["k"], a["art"], a["wert"])
+            erreicht = jetzt >= a["wert"] if a["art"] == "ueber" else jetzt <= a["wert"]
+            if not erreicht:
+                speicher.merker_loeschen(db, schluessel)  # wieder scharf, sobald die Grenze erneut erreicht wird
+                continue
+            schon = speicher.merker_gesetzt(db, schluessel)
+            speicher.merker_erneuern(db, schluessel)
+            if schon:
+                continue
+            richtung = "über" if a["art"] == "ueber" else "unter"
+            text = f"{a['n']} ({a['k']}) liegt {richtung} {wert}: Kurs {kurs} ({tag_prozent} heute)"
+        db.commit()  # zuerst merken, damit nie doppelt gesendet wird
+        telegram_bot.senden(f"🔔 <b>KURS-ALARM</b>\n\n{telegram_bot.text_sicher(text)}", art="kurs", titel=text)
+        gesendet += 1
+    db.commit()
+    if gesendet:
+        print(f"Kursalarme gesendet: {gesendet}")
+
+
+# ---------------------------------------------------------------------
 #  Testmodus: zeigt, was gerade wie bewertet würde
 # ---------------------------------------------------------------------
 def testlauf():
@@ -187,8 +262,9 @@ def dauerbetrieb():
             gesamt, neu = nachrichten_durchlauf(db)
             print(f"[{jetzt_text()}] geprüft: {gesamt} Meldungen, davon {neu} neu")
 
-            if time.time() - letzter_index_check > 15 * 60:  # Indizes alle 15 Minuten
+            if time.time() - letzter_index_check > 15 * 60:  # Indizes und Kursalarme alle 15 Minuten
                 index_durchlauf(db)
+                _sicher_ausfuehren("Kursalarme", kursalarm_durchlauf, db)
                 letzter_index_check = time.time()
 
             if bericht.ist_berichtszeit(db):  # Mo–Fr ab 07:30, einmal am Tag
@@ -210,10 +286,25 @@ def dauerbetrieb():
 # ---------------------------------------------------------------------
 #  Einmal-Durchlauf: für GitHub Actions (wird dort alle 5 Minuten gestartet)
 # ---------------------------------------------------------------------
+def _sicher_ausfuehren(name, funktion, *argumente):
+    """Ein Fehler in einem Teil darf die anderen Teile nie verhindern."""
+    try:
+        return funktion(*argumente)
+    except Exception as fehler:
+        print(f"  ! Fehler bei {name}: {fehler.__class__.__name__}")
+        return None
+
+
 def einmal():
     db = speicher.verbinden()
-    archiv.watchlist_merken(bewertung.watchlist_laden())  # für die Plattform (verschlüsselt)
-    if speicher.ist_leer(db):
+    erster_lauf = speicher.ist_leer(db)
+    # In der App geänderte Einstellungen, die du in Telegram bestätigt hast, übernehmen
+    anzahl = _sicher_ausfuehren("Einstellungen", steuerung.bestaetigungen_verarbeiten,
+                                telegram_bot.TOKEN, telegram_bot.CHAT_ID, archiv.einstellungen_speichern)
+    if anzahl:
+        print(f"Einstellungen aus der App übernommen: {anzahl}")
+    _sicher_ausfuehren("Watchlist", lambda: archiv.watchlist_merken(bewertung.watchlist_laden()))
+    if erster_lauf:
         # Keine Datenbank vom letzten Lauf -> erst einlesen, sonst gäbe es eine Alarm-Flut
         gesamt, neu = nachrichten_durchlauf(db, alarme_erlaubt=False)
         print(f"Erster Lauf: {neu} Meldungen eingelesen (ohne Alarme).")
@@ -224,12 +315,14 @@ def einmal():
     # Indizes: höchstens alle 15 Minuten
     if not speicher.merker_gesetzt(db, f"indexcheck:{int(time.time() // 900)}"):
         speicher.merker_setzen(db, f"indexcheck:{int(time.time() // 900)}")
-        index_durchlauf(db)
+        _sicher_ausfuehren("Index", index_durchlauf, db)
+        if not erster_lauf:  # ohne Gedächtnis (erster Lauf) keine Kursalarme, sonst kämen alte doppelt
+            _sicher_ausfuehren("Kursalarme", kursalarm_durchlauf, db)
 
     if bericht.ist_berichtszeit(db):
-        bericht.bericht_merken(db)
+        bericht.bericht_merken(db)  # zuerst merken, damit er nie doppelt kommt
         print("Erstelle Tagesbericht ...")
-        bericht.senden(db)
+        _sicher_ausfuehren("Tagesbericht", bericht.senden, db)
 
     speicher.aufraeumen(db)
     db.commit()

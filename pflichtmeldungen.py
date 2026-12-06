@@ -35,6 +35,8 @@ def _name_normal(name):
 
 def kurzname(name):
     """'SIEMENS AG N' -> 'Siemens', 'Rheinmetall AG' -> 'Rheinmetall', 'SAP SE' -> 'SAP'."""
+    name = re.sub(r"^The\s+|\b(Corporation|Corp\.?|Incorporated|Holdings?|Limited|Ltd\.?|Company|Class [A-C])(?!\w)", " ",
+                  name.replace(",", " "), flags=re.IGNORECASE)
     teile = _RECHTSFORMEN.sub(" ", name).split()
     if not teile:
         return name

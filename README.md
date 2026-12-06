@@ -47,36 +47,60 @@ Einen Lauf von Hand starten: dort „Markt-Radar“ → „Run workflow“.
 
 ## Plattform im Browser (Handy und PC)
 
-Alles übersichtlich an einem Ort, geschützt mit Passwort:
+Alles übersichtlich an einem Ort:
 
-- **Überblick:** DAX, S&P 500, Nasdaq, Euro, Gold · wichtigste Nachrichten der letzten 24 Std. · Quartalszahlen bald
-- **Suche:** jede Aktie und jeder ETF (Name, Kürzel oder ISIN) – Chart, Analysten (Kaufen/Halten/Verkaufen,
-  Kursziele, Hoch-/Herabstufungen), Quartalszahlen mit Erwartung, Insider, Großanleger, Nachrichten.
-  Bei ETFs: Kosten, größte Positionen, Branchen. Bei deutschen Aktien kommen Analysten-Änderungen und
-  Insider-Geschäfte aus den Pflichtmeldungen (dpa-AFX-Analysen, EQS-DD, Stimmrechtsmitteilungen).
-- **Watchlist:** deine Aktien auf einen Blick, Zeile anklicken für Details
+- **Überblick:** DAX, S&P 500, Nasdaq, Euro, Gold · wichtigste Nachrichten der letzten 24 Std. (nur seriöse
+  Verlage) · Wirtschaftstermine (Fed, EZB, Inflation, Arbeitsmarkt) · Quartalszahlen bald
+- **Suche:** jede Aktie und jeder ETF (Name, Kürzel oder ISIN) – Chart, Analysten, Analystenberichte,
+  Kennzahlen mit Erklärung, Quartalszahlen mit Erwartung, Insider, Großanleger, Nachrichten.
+  - Analysten: nur **aktuelle** Einschätzungen (letzte 90 Tage, je Bank die neueste) – veraltete Kursziele
+    fallen heraus. Deutsche Aktien: aus den dpa-AFX-Analystenmeldungen, mit Warnung, wenn Yahoo etwas
+    anderes zählt. US-Aktien: zusätzlich die **Trefferquote** je Bank (wie oft wurde das Kursziel erreicht?).
+  - Kennzahlen: Wachstum, Marge, Schulden, Cashflow, Bewertung – jede Zahl mit einem Satz Erklärung,
+    dazu Umsatz und Gewinn der letzten Jahre.
+  - „geschätzt“ bei Terminen heißt: Die Firma hat den Tag noch nicht bestätigt.
+  - ETFs: Steckbrief mit ISIN, Kosten, thesaurierend/ausschüttend, Nachbildung (physisch/synthetisch),
+    Fondsgröße, Fondssitz (von justETF), dazu größte Positionen und Branchen.
+- **Watchlist:** deine Aktien auf einen Blick, Zeile anklicken für Details · Watchlist **bearbeiten** ·
+  **Kursalarme** anlegen (Tagesbewegung ±X %, Kurs über/unter)
 - **Archiv:** alle Telegram-Nachrichten zum Nachlesen und Durchsuchen (ab Einrichtung der Plattform)
 
 **Einmalig einrichten (ca. 5 Minuten):**
 
-1. Änderungen hochladen (erzeugt auch Passwort und Archiv-Schlüssel):
+1. Änderungen hochladen (erzeugt auch den Archiv-Schlüssel):
    ```powershell
    cd C:\Users\Carlo\Projekte\markt-radar; .venv\Scripts\python.exe github_einrichten.py
    ```
 2. https://share.streamlit.io öffnen → **„Continue with GitHub“** → GitHub-Zugriff erlauben.
-3. **„Create app“** → „Deploy a public app from GitHub“ (die Seite ist trotzdem mit Passwort geschützt):
+3. **„Create app“** → „Deploy a public app from GitHub“:
    - Repository: `markt-radar` · Branch: `main` · Main file path: `app.py`
    - App URL: einen Namen wählen, z. B. `mein-markt-radar`
 4. **„Advanced settings“** → bei **Secrets** den kompletten Inhalt der Datei `streamlit_secrets.txt`
    (liegt im Projektordner) einfügen → Save → **Deploy**.
-5. Nach 2–3 Minuten ist die Seite da. Passwort: steht in `streamlit_secrets.txt` hinter `APP_PASSWORT`.
+5. Nach 2–3 Minuten ist die Seite da.
    Auf dem Handy: Seite öffnen → Browser-Menü → „Zum Startbildschirm hinzufügen“.
+
+### Watchlist in der App ändern
+
+Die Plattform hat kein Passwort. Damit trotzdem nur **du** etwas ändern kannst, läuft es so:
+
+1. In der App unter **Watchlist → Bearbeiten** bzw. **Kursalarme** ändern.
+2. **„Zur Bestätigung an Telegram senden“** drücken.
+3. In Telegram kommt eine Nachricht mit allen Änderungen → **„✅ Übernehmen“** tippen.
+4. Beim nächsten Radar-Lauf (meist nach 5–15 Minuten) gilt die neue Watchlist – für Alarme, Bericht und App.
+
+Dafür braucht die Plattform deine Telegram-Zugangsdaten. **Einmalig:** `github_einrichten.py` ausführen
+(schreibt sie in `streamlit_secrets.txt`), dann auf share.streamlit.io bei deiner App → **⋮ → Settings →
+Secrets** den Inhalt komplett durch den neuen Inhalt von `streamlit_secrets.txt` ersetzen → **Save**.
+
+Kursalarme prüft der Radar alle 15 Minuten. „Tagesbewegung“ meldet sich höchstens einmal am Tag,
+„Kurs über/unter“ einmal beim Erreichen der Grenze (und erst wieder, wenn der Kurs zurück und erneut
+über die Grenze geht).
 
 **Gut zu wissen:**
 - Wurde die Seite länger nicht geöffnet, schläft sie ein. Dann erscheint ein Knopf „Yes, get this app back up“ –
   anklicken, nach ca. 30 Sekunden ist sie da.
 - Neue Telegram-Nachrichten erscheinen im Archiv nach etwa 5–10 Minuten.
-- Nach jedem Neuladen der Seite fragt sie wieder nach dem Passwort (der Browser kann es sich merken).
 - Lokal ansehen: `.venv\Scripts\python.exe -m streamlit run app.py`
 
 ---
@@ -221,12 +245,16 @@ Dann die Schwelle anpassen.
 | `app.py` | Die Plattform (Streamlit) |
 | `archiv.py` | Verschlüsseltes Archiv aller Telegram-Nachrichten (Zweig „daten“ bei GitHub) |
 | `pflichtmeldungen.py` | Deutsche Aktien: Analysten (dpa-AFX), Insider (EQS-DD), Stimmrechte (EQS-PVR) |
+| `fakten.py` | Aktuelle Analysten-Einschätzungen, Trefferquote, Wirtschaftskalender, ETF-Steckbrief, Kennzahlen |
+| `steuerung.py` | Watchlist und Kursalarme aus der App – nur nach deiner Bestätigung in Telegram |
+| `uebersetzer.py` | Englische Überschriften auf Deutsch, mit Fachbegriffe-Liste („Kursziel“ statt „Preisziel“) |
 
 ## Quellen (alle kostenlos)
 
 Tagesschau, Handelsblatt, FAZ, Spiegel, CNBC, MarketWatch, BBC, New York Times, Federal Reserve, EZB,
 Ad-hoc-Mitteilungen (EQS) und Google News (sammelt Reuters, Bloomberg, WSJ u. v. m.).
-Kursdaten: Yahoo Finance über `yfinance` (ca. 15 Min. verzögert).
+Kursdaten: Yahoo Finance über `yfinance` (ca. 15 Min. verzögert). Wirtschaftstermine: ForexFactory.
+ETF-Steckbrief: onvista (ISIN) und justETF. Übersetzung: Google-Übersetzer.
 
 **Bekannte Grenzen:** Nachrichten kommen ca. 1–5 Minuten nach Veröffentlichung. Deutsch und Englisch
 zum selben Ereignis werden noch als zwei Ereignisse gezählt. Gratis-Quellen können sich ändern –
